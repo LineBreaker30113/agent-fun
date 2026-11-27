@@ -82,3 +82,7 @@ com.agentfun
 **Hooks:** fill in the methods of `AgentHooks`. `onRequestJson` and `onResponseJson` carry the complete request and response, so every field the API sends is available even if it has no method of its own. The methods run on the agent's background thread; wrap Swing code in `SwingUtilities.invokeLater`. A hook that throws is reported on stderr and the agent carries on.
 
 **Adding a tool:** describe it in `Tools.definitions()` and handle its name in `Tools.execute()`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
