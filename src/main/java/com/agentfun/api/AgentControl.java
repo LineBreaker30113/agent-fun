@@ -1,0 +1,73 @@
+package com.agentfun.api;
+
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * The control side of the barrier: everything a front end (window, console, test) can tell
+ * the two agents to do. Settings changed while a task runs apply from the next request on.
+ */
+public interface AgentControl extends AutoCloseable {
+
+    /**
+     * Gives the agent a task, in the background. When the agent finishes normally and the
+     * optimizer is on, the Conversation Optimizer then rewrites the agent's final answer.
+     * The future completes when both are done.
+     *
+     * @throws IllegalStateException when a task is already running
+     */
+    CompletableFuture<Void> submit(String task);
+
+    /** Stops the running task as soon as possible. Does nothing when idle. */
+    void stop();
+
+    boolean isRunning();
+
+    /**
+     * Forgets the agent's conversation so the next task starts fresh.
+     *
+     * @throws IllegalStateException when a task is running
+     */
+    void newConversation();
+
+    /** Registers a receiver for all data of one agent. */
+    void addListener(Role role, AgentListener listener);
+
+    Provider provider(Role role);
+
+    /**
+     * Moves one agent to another provider and resets its model and effort to that provider's
+     * defaults. Moving the Agent also starts a new chat, because a conversation can't be
+     * carried from one provider to another.
+     *
+     * @throws IllegalStateException    when a task is running
+     * @throws IllegalArgumentException when the provider's key file is missing or unsafe;
+     *                                  the message says how to fix it
+     */
+    void setProvider(Role role, Provider provider);
+
+    String model(Role role);
+
+    void setModel(Role role, String model);
+
+    /** Null when the agent's provider has no effort setting. */
+    Effort effort(Role role);
+
+    /** @throws IllegalArgumentException when the agent's provider doesn't offer this level */
+    void setEffort(Role role, Effort effort);
+
+    boolean isOptimizerEnabled();
+
+    void setOptimizerEnabled(boolean enabled);
+
+    /** The most requests the agent may send for one task. */
+    int maxSteps();
+
+    void setMaxSteps(int maxSteps);
+
+    /** Asked before every tool call. {@code null} lets tools run without asking. */
+    void setToolApprover(ToolApprover approver);
+
+    /** Stops everything and releases the connection. */
+    @Override
+    void close();
+}

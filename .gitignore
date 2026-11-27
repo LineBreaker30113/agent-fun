@@ -1,0 +1,12 @@
+target/
+*.class
+*.log
+.idea/
+*.iml
+.vscode/
+.env
+.DS_Store
+
+# Local tool settings (Claude Code, IntelliJ MCP)
+.claude/settings.local.json
+.mcp.json
