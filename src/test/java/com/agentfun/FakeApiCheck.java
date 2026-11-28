@@ -6,6 +6,7 @@ import com.agentfun.api.ChatEntry;
 import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Effort;
 import com.agentfun.api.Provider;
+import com.agentfun.api.RecordedEvent;
 import com.agentfun.api.Role;
 import com.agentfun.core.AgentSystem;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -272,6 +273,21 @@ public final class FakeApiCheck {
         }
         reloaded.openConversation(renamed.id());
         check("its chat came back (2 turns = 6 entries)", reloaded.transcript().size() == 6);
+        List<RecordedEvent> saved = reloaded.recordedEvents(renamed.id());
+        check("its events came back too (" + saved.size() + " listener calls)", saved.size() > 20);
+        check("...starting with your first message", !saved.isEmpty() && saved.get(0).hook().equals("onTaskStarted")
+                && saved.get(0).values().get(0).equals("What time is it and what files are here?"));
+        check("...with tool results and both agents' answers",
+                saved.stream().anyMatch(e -> e.hook().equals("onToolResult"))
+                        && saved.stream().anyMatch(e -> e.hook().equals("onTaskFinished") && e.role() == Role.AGENT)
+                        && saved.stream().anyMatch(e -> e.hook().equals("onTaskFinished") && e.role() == Role.OPTIMIZER));
+        check("request bodies aren't saved (they repeat the whole conversation)",
+                saved.stream().filter(e -> e.hook().equals("onRequestJson"))
+                        .allMatch(e -> e.values().get(0).startsWith("(Request bodies aren't saved")));
+        Recorder replayed = new Recorder();
+        saved.forEach(event -> event.replayTo(replayed));
+        check("replaying them calls a listener exactly as before",
+                replayed.has("onToolResult ok get_current_time") && replayed.has("onTaskFinished done It's 15:30"));
         before = server.received().size();
         reloaded.submit("One more time after the restart.").get(30, TimeUnit.SECONDS);
         JsonNode restored = server.received().get(before).body();

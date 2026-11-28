@@ -20,13 +20,20 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GridLayout;
+import java.awt.Insets;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** The sidebar: every conversation, newest first, with New, Rename and Delete. Swing thread only. */
+/**
+ * The chat list on the User page: every conversation, newest first, with where it runs and
+ * how big it is; New, Rename and Delete below. Swing thread only.
+ */
 final class ConversationList {
+
+    /** 10% wider than the first version's 240 pixels, so titles get cut off less. */
+    static final int WIDTH = 264;
 
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault());
 
@@ -42,7 +49,7 @@ final class ConversationList {
                      Consumer<ConversationInfo> onRename, Consumer<ConversationInfo> onDelete) {
         list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         list.setCellRenderer(new Renderer());
-        list.setFixedCellWidth(120);  // cells take the sidebar's width; long titles end in "…" instead of scrolling
+        list.setFixedCellWidth(120);  // cells take the list's width; long titles end in "…" instead of scrolling
         list.addListSelectionListener(e -> {
             ConversationInfo chosen = list.getSelectedValue();
             if (!updating && !e.getValueIsAdjusting() && chosen != null) {
@@ -64,15 +71,16 @@ final class ConversationList {
 
         JScrollPane scroll = new JScrollPane(list, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.setBorder(BorderFactory.createTitledBorder("Conversations"));
+        scroll.setBorder(BorderFactory.createTitledBorder("Chats"));
         JPanel buttons = new JPanel(new GridLayout(1, 3, 4, 0));
-        buttons.add(newButton);
-        buttons.add(renameButton);
-        buttons.add(deleteButton);
+        for (JButton button : List.of(newButton, renameButton, deleteButton)) {
+            button.setMargin(new Insets(2, 4, 2, 4));  // so "Rename" fits in a third of the list's width
+            buttons.add(button);
+        }
         panel.add(scroll, BorderLayout.CENTER);
         panel.add(buttons, BorderLayout.SOUTH);
-        panel.setPreferredSize(new Dimension(240, 400));
-        panel.setMinimumSize(new Dimension(160, 100));
+        panel.setPreferredSize(new Dimension(WIDTH, 400));
+        panel.setMinimumSize(new Dimension(170, 100));
     }
 
     JComponent component() {
@@ -101,18 +109,22 @@ final class ConversationList {
         deleteButton.setEnabled(!running);
     }
 
-    /** Two lines per conversation: its title, and where it runs, its size and when it was used. */
+    /** Three lines per chat: its title; provider and model; size and when it was last used. */
     private static final class Renderer extends JPanel implements ListCellRenderer<ConversationInfo> {
 
         private final JLabel title = new JLabel();
+        private final JLabel provider = new JLabel();
         private final JLabel details = new JLabel();
 
         Renderer() {
-            super(new GridLayout(2, 1));
-            setBorder(new EmptyBorder(4, 6, 4, 6));
+            super(new GridLayout(3, 1));
+            setBorder(new EmptyBorder(5, 8, 5, 8));
             title.setFont(title.getFont().deriveFont(Font.BOLD));
-            details.setFont(details.getFont().deriveFont(details.getFont().getSize2D() - 1.5f));
+            Font small = details.getFont().deriveFont(details.getFont().getSize2D() - 1f);
+            provider.setFont(small);
+            details.setFont(small);
             add(title);
+            add(provider);
             add(details);
         }
 
@@ -120,13 +132,16 @@ final class ConversationList {
         public Component getListCellRendererComponent(JList<? extends ConversationInfo> list, ConversationInfo value,
                                                       int index, boolean selected, boolean focused) {
             title.setText(value.title());
-            details.setText(value.provider().displayName() + " · " + value.turns()
-                    + (value.turns() == 1 ? " message · " : " messages · ") + WHEN.format(value.updated()));
-            setToolTipText(value.title() + "  (" + value.model() + ")");
-            // Copied into plain Colors: Nimbus ignores a panel background that is one of its own theme colors.
+            provider.setText(value.provider().displayName() + " · " + value.model());
+            details.setText(value.turns() + (value.turns() == 1 ? " message · " : " messages · ")
+                    + WHEN.format(value.updated()));
+            setToolTipText(value.title());
+            // Copied into plain Colors: some looks ignore a panel background that is one of their theme colors.
             setBackground(new Color((selected ? list.getSelectionBackground() : list.getBackground()).getRGB()));
-            title.setForeground(selected ? list.getSelectionForeground() : list.getForeground());
-            details.setForeground(selected ? list.getSelectionForeground() : Color.GRAY);
+            Color text = selected ? list.getSelectionForeground() : list.getForeground();
+            title.setForeground(text);
+            provider.setForeground(selected ? text : Theme.CYAN);
+            details.setForeground(selected ? text : Theme.COMMENT);
             setOpaque(true);
             return this;
         }

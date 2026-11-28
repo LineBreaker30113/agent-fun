@@ -29,7 +29,8 @@ rewritten without touching them.
 
 ## How one message travels
 
-1. You press **Send**. `ChatView` calls `AgentWindow.send()`, which calls `control.submit(text)`.
+1. You press **Send** on the User page. `ChatView` calls `AgentWindow.send()`, which calls
+   `control.submit(text)`.
 2. `AgentSystem.submit` starts `runPipeline` on its single background thread (`agent-worker`).
 3. `runPipeline` adds your message to the current `Conversation` and calls
    `agent.runTask(text)`.
@@ -47,7 +48,13 @@ rewritten without touching them.
    it gets the task and the answer (`optimizer.runTask`), and its rewrite goes in too.
 6. The conversation is saved (`ConversationStore.save`).
 7. Each listener call reaches the window through `GuiListener`, which hands it to the Swing
-   thread. It becomes a row in the event log and, for messages and answers, a bubble in the chat.
+   thread. There it becomes three things:
+   - an event in `EventLog`, filed under the current chat; the Agent page's `Timeline` shows it
+     as an expandable header if its kind is ticked;
+   - for your message and the answers, a bubble: on the User page (`ChatView`, optimized answers
+     only) and on the Agent page (`Timeline`, all three voices);
+   - if its kind counts as a step (chosen on the Agent page), a line in the User page's
+     `StepList`, and while the agent works, the latest-step box under the User page chat.
 
 ## Threads: the one thing to keep in mind
 
@@ -72,10 +79,11 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 
 | File | Lines | What it is |
 |---|---|---|
-| `AgentControl.java` | 99 | Everything a front end can tell the agents: `submit`, `stop`, conversations (`newConversation`, `openConversation`, `renameConversation`, `deleteConversation`, `conversations`, `transcript`), provider, model, effort, max steps, tool approval. |
+| `AgentControl.java` | 106 | Everything a front end can tell the agents: `submit`, `stop`, conversations (`newConversation`, `openConversation`, `renameConversation`, `deleteConversation`, `conversations`, `transcript`, `recordedEvents`), provider, model, effort, max steps, tool approval. |
 | `AgentListener.java` | 103 | Every kind of data, one method each, documented in order. `onRequestJson` and `onResponseJson` carry *everything*, so nothing is lost even without its own method. |
 | `Provider.java` | 71 | Anthropic, Kimi, Local: display name, suggested models, which effort levels exist, default effort per agent. |
 | `ChatEntry.java` | 16 | One chat bubble: who (`YOU`, `AGENT`, `OPTIMIZER`), text, outcome, time. |
+| `RecordedEvent.java` | 57 | One saved listener call (role, time, method name, arguments as text); `replayTo` makes the same call again. How a reopened chat gets its events back. |
 | `ConversationInfo.java` | 14 | One sidebar entry: id, title, provider, model, created, updated, number of messages. |
 | `Role.java` | 19 | `AGENT` or `OPTIMIZER`. |
 | `Effort.java` | 16 | `LOW` … `MAX`. |
@@ -85,13 +93,14 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 
 | File | Lines | What it does | Touch it when |
 |---|---|---|---|
-| `AgentSystem.java` | 441 | Implements `AgentControl`. Owns both agents, one SDK client per provider, the conversations and the worker thread. `runPipeline` = Agent, then Optimizer, then save. Holds both **system prompts** at the top. | changing prompts, the Agent→Optimizer pipeline, or conversation rules |
+| `AgentSystem.java` | 464 | Implements `AgentControl`. Owns both agents, one SDK client per provider, the conversations and the worker thread. `runPipeline` = Agent, then Optimizer, then save. Holds both **system prompts** at the top. Files each recorded event under the chat a task runs in. | changing prompts, the Agent→Optimizer pipeline, or conversation rules |
 | `ModelAgent.java` | 484 | One agent's loop (see "How one message travels"). Builds requests, sends them, reports every block, runs tools, keeps every tool call answered so the history stays valid. | changing the loop, request settings (max tokens, thinking, caching), or adding streaming |
 | `ProviderSetup.java` | 34 | Each provider's address, how the key is sent, and which optional request fields it accepts. | adding a provider, or when a provider starts or stops supporting a field |
 | `Tools.java` | 140 | The three tools: their descriptions for the model (`definitions`) and their Java code (`execute`). `list_directory_files` can't leave the project folder. | **adding a tool** (see recipes) |
-| `Conversation.java` | 63 | One conversation in memory: the chat (`transcript`) and the full model history (`history`, including tool calls and thinking blocks). Auto-titles from the first message. | adding a field to conversations |
-| `ConversationStore.java` | 171 | Saves and loads conversations as JSON files (private folder and files, written atomically). | changing the file format or location |
+| `Conversation.java` | 66 | One conversation in memory: the chat (`transcript`), the full model history (`history`, including tool calls and thinking blocks), and the recorded listener calls (`events`). Auto-titles from the first message. | adding a field to conversations |
+| `ConversationStore.java` | 192 | Saves and loads conversations as JSON files: chat, model history and events (private folder and files, written atomically). | changing the file format or location |
 | `ApiKeyFile.java` | 101 | Finds and checks key files (mode 600, one line, never printed). | adding a provider that needs a key |
+| `EventRecorder.java` | 124 | A listener that writes every call down as a `RecordedEvent` (request bodies replaced by a note, since each repeats the whole conversation). | changing what is saved |
 | `ListenerFanOut.java` | 135 | Passes each listener call to all listeners; a hook that throws is reported and skipped. | adding a method to `AgentListener` (one line here) |
 | `Json.java` | 26 | SDK objects → JSON text for the listeners. | rarely |
 
@@ -99,12 +108,19 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 
 | File | Lines | What it does | Touch it when |
 |---|---|---|---|
-| `AgentWindow.java` | 660 | Builds the window: top settings rows, Show filters, the three columns, status bar. Connects buttons to `AgentControl` and listener calls to the views. `RoleControls` = one agent's Provider/Model/Effort boxes. | changing the layout or adding a control |
-| `ChatView.java` | 171 | The chat (HTML rendering, `**bold**` and `` `code` ``) and the message box (Enter sends, Shift+Enter new line). | changing how the chat looks |
-| `ConversationList.java` | 134 | The sidebar: conversations newest first, New / Rename / Delete. | changing the sidebar |
-| `GuiListener.java` | 151 | Turns each listener call into an event-log row, and tells the window about messages, answers and conversation switches, always on the Swing thread. | adding a listener method, or changing a row's summary text |
-| `EventLog.java` | 137 | Keeps every event; the table shows the filtered ones. Hiding a kind loses nothing. | changing columns or filtering |
-| `EventKind.java` | 65 | One kind per listener method: label, color, shown by default or not. | adding a listener method |
+| `AgentWindow.java` | 375 | The window: the two pages as tabs (Ctrl+1 / Ctrl+2), the theme, and the wiring. Buttons go to `AgentControl`; listener calls (through `GuiListener`) go to the pages. The first time a chat is shown it replays the chat's saved events. Also asks before tools run, shows errors, adds up tokens, opens a step's window. | connecting a new control or data to the pages |
+| `UserPage.java` | 49 | Lays out the User page: `ConversationList` left, `ChatView` in the middle, `StepList` right. | moving things around on the User page |
+| `ChatView.java` | 213 | The User page chat: your messages and optimized answers only (the agent's answer if there's no optimized one), the latest-step box while the agent works, and the message box (Enter sends, Shift+Enter new line). | changing how the chat looks or what it shows |
+| `ConversationList.java` | 149 | The chat list: newest first, three lines each (title; provider · model; messages · date), New / Rename / Delete. Its width is `WIDTH`. | changing the chat list |
+| `StepList.java` | 196 | The thin Steps column: the steps of every prompt in the chat, each group under a "Prompt" line (its tooltip shows the prompt). Step tooltips show details; a click opens an `EventWindow`. Its width is `WIDTH`. | changing how steps look (which kinds count is chosen on the Agent page) |
+| `AgentPage.java` | 287 | Lays out the Agent page: header with Stop, each agent's provider row, the two filter tabs ("Show events" for this chat, "Steps on the User page"; compact, two rows each), the `Timeline`, token totals. | adding a setting or a filter |
+| `Timeline.java` | 234 | The Agent page chat: bubbles for all three voices plus an expandable header for every event of a ticked kind (click toggles; Expand all / Collapse all). Turns from an earlier session show as bubbles only. | changing how events look in the chat |
+| `ProviderControls.java` | 113 | One agent's Provider / Model / Effort boxes; switching provider refills the model and effort lists. | adding a per-agent setting |
+| `GuiListener.java` | 261 | Turns each listener call into an event (header text, full content, and its step symbol and label) and into chat updates. Live it hands everything to the Swing thread; `replayAll` turns saved events into the same rows. | adding a listener method, or changing an event's summary or step label |
+| `EventLog.java` | 134 | Every event this session, filed by chat, plus what the Agent page chose: kinds shown as headers, kinds counted as steps, and the latest-step switch. Hiding a kind loses nothing. | changing filtering |
+| `EventKind.java` | 69 | One kind per listener method: label, color, and whether it shows as a header and counts as a step by default. | adding a listener method, or changing the defaults |
+| `EventWindow.java` | 78 | A window of its own for one step: its full content, with Copy. You can keep several open. | changing that window |
+| `Theme.java` | 73 | FlatLaf's Dracula theme, the Dracula colors, and the helper that makes the dark HTML views. | changing colors or the theme |
 | `ConsoleUi.java` | 193 | The terminal front end (`/new`, `/list`, `/open N`, `/quit`), built on the same `api/`. | changing the console |
 
 ### `src/test/java` (no key, no cost)
@@ -112,18 +128,18 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 | File | Lines | What it does |
 |---|---|---|
 | `FakeAnthropicServer.java` | 176 | A local stand-in for the API with canned replies (two tool calls, then an answer; a short rewrite for the Optimizer). Records every request with its path and headers. |
-| `FakeApiCheck.java` | 408 | 95 checks of the whole flow against the fake server: tools, Optimizer, approvals, Stop, every provider's request format, conversations saved and reloaded after a restart. Run it after every change. |
-| `GuiPreview.java` | 81 | The real window on the fake server (`--screenshot file.png` renders a picture; `--console` gives the terminal). |
+| `FakeApiCheck.java` | 424 | 100 checks of the whole flow against the fake server: tools, Optimizer, approvals, Stop, every provider's request format, conversations saved and reloaded after a restart. Run it after every change. |
+| `GuiPreview.java` | 217 | The real window on the fake server. `--screenshot prefix` holds two chats, saves pictures of both pages (also while the agent works), checks a step's tooltip, opens its window, then restarts and checks that the old chat's steps come back; `--console` gives the terminal. |
 
 ### Other files
 
 | File | What it is |
 |---|---|
-| `pom.xml` | Maven build: Java 21, Anthropic SDK 3.14.0. `exec.mainClass` picks what `exec:java` runs. |
+| `pom.xml` | Maven build: Java 21, Anthropic SDK 3.14.0, FlatLaf 3.8 with its IntelliJ themes (for Dracula). `exec.mainClass` picks what `exec:java` runs. |
 | `mvnw`, `mvnw.cmd`, `.mvn/` | Maven wrapper, for machines without Maven. |
 | `README.md` | What it is and how to run it. |
 | `docs/GUIDE.md` | This guide. |
-| `docs/screenshot.png` | The README picture (made by `GuiPreview --screenshot`). |
+| `docs/screenshot*.png` | The README pictures: both pages and a step's window (made by `GuiPreview --screenshot`). |
 | `LICENSE` | MIT. |
 | `.gitignore` | Keeps build output, IDE files and local tool settings out of git. |
 
@@ -133,7 +149,7 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 |---|---|---|
 | Anthropic key | `~/.config/agent-fun/api-key` | Only the key; mode 600. Override: `AGENT_FUN_ANTHROPIC_KEY_FILE`. |
 | Kimi key | `~/.config/agent-fun/kimi-api-key` | Same rules. Override: `AGENT_FUN_KIMI_KEY_FILE`. |
-| Conversations | `~/.local/share/agent-fun/conversations/<date>_<time>-<id>.json` | Folder 700, files 600. Holds the chat and the full model history, so a reopened conversation continues exactly. A conversation is saved once it has a message. Override: `AGENT_FUN_DATA_DIR`. |
+| Conversations | `~/.local/share/agent-fun/conversations/<date>_<time>-<id>.json` | Folder 700, files 600. Holds the chat, the full model history (so a reopened conversation continues exactly) and the events (so its steps and event headers show again; request bodies aren't kept). A conversation is saved once it has a message. Override: `AGENT_FUN_DATA_DIR`. |
 
 Nothing is ever written inside the project folder (except `target/` by the build and checks).
 
@@ -151,10 +167,16 @@ Nothing is ever written inside the project folder (except `target/` by the build
   `ProviderSetup.of` (address, key style, accepted fields) and, if it needs a key, a file name in
   `ApiKeyFile.location`. The window and console list it automatically.
 - **Add a new kind of data:** add a method to `AgentListener`, call it from `ModelAgent` or
-  `AgentSystem`, then let the compiler list everything to update: `ListenerFanOut`, `AgentHooks`,
-  `GuiListener` (+ a constant in `EventKind`), `ConsoleUi`, and the `Recorder` in `FakeApiCheck`.
+  `AgentSystem`, then let the compiler list everything to update: `ListenerFanOut`, `EventRecorder`,
+  `AgentHooks`, `GuiListener` (+ a constant in `EventKind`), `ConsoleUi`, and the `Recorder` in
+  `FakeApiCheck`. Also add a `case` to `RecordedEvent.replayTo`, so saved events of the new kind
+  replay (the compiler can't remind you of that one).
 - **Add a setting to the window:** add a method to `AgentControl`, implement it in
-  `AgentSystem`, and add the control in `AgentWindow` (`agentRow` / `optimizerRow`).
+  `AgentSystem`, and add the control in `AgentPage` (`agentRow` / `optimizerRow`).
+- **Change what the User page shows:** `ChatView.render` decides which messages appear. Which
+  kinds count as steps is a setting on the Agent page (defaults in `EventKind`); a step's symbol
+  and label come from `GuiListener`.
+- **Change colors:** `Theme` holds the Dracula palette; `EventKind` picks a color per kind.
 
 ## Known limits (ideas for planning)
 
@@ -166,4 +188,7 @@ Nothing is ever written inside the project folder (except `target/` by the build
 - **Only `qwen3:8b` is suggested for Local:** any model you've pulled works if you type its name;
   the list could be filled from Ollama automatically.
 - **Settings aren't remembered:** providers, models and filters reset when the app starts.
+- **Request bodies aren't saved:** a reopened chat shows every event again except the request
+  JSON, which repeats the whole conversation at each step. Chats saved before events were kept
+  show their messages only.
 - **No JUnit:** the checks are plain `main` programs, so the project needs no extra libraries.

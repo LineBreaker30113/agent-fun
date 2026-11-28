@@ -2,37 +2,45 @@ package com.agentfun.ui;
 
 import java.awt.Color;
 
-/** One kind per {@link com.agentfun.api.AgentListener} method, each with its own "Show" checkbox. */
+/**
+ * One kind per {@link com.agentfun.api.AgentListener} method. On the Agent page each kind has
+ * two checkboxes: whether its events show as headers in the chat, and whether they count as
+ * steps in the User page's Steps column. Task and Finished don't show as headers by default,
+ * because the chat bubbles already show your messages and the answers.
+ */
 enum EventKind {
-    TASK("Task", "onTaskStarted", true, Colors.PURPLE),
-    STEP("Step", "onStepStarted", false, Colors.GRAY),
-    REQUEST("Request JSON", "onRequestJson", false, Colors.GRAY),
-    HTTP("HTTP", "onHttpResponse", false, Colors.GRAY),
-    RESPONSE("Response JSON", "onResponseJson", false, Colors.GRAY),
-    RESPONSE_INFO("Model and id", "onResponseInfo", false, Colors.GRAY),
-    THINKING("Thinking", "onThinking", true, Colors.AMBER),
-    REDACTED_THINKING("Redacted thinking", "onRedactedThinking", false, Colors.AMBER),
-    TEXT("Text", "onText", true, null),
-    TOOL_CALL("Tool call", "onToolCall", true, Colors.BLUE),
-    TOOL_RESULT("Tool result", "onToolResult", true, Colors.BLUE),
-    TOOL_DENIED("Tool denied", "onToolDenied", true, Colors.RED),
-    SERVER_BLOCK("Server tool block", "onServerBlock", true, Colors.BLUE),
-    UNKNOWN_BLOCK("Unknown block", "onUnknownBlock", true, Colors.RED),
-    USAGE("Tokens", "onUsage", false, Colors.GRAY),
-    STOP_REASON("Stop reason", "onStopReason", false, Colors.GRAY),
-    FINISHED("Finished", "onTaskFinished", true, Colors.GREEN),
-    ERROR("Error", "onError", true, Colors.RED),
-    CONVERSATION("Conversation", "onConversationOpened", true, Colors.GRAY);
+    //                                                  in chat  as step
+    TASK("Task", "onTaskStarted",                        false,  false, Theme.PURPLE),
+    STEP("Step", "onStepStarted",                        false,  false, Theme.COMMENT),
+    REQUEST("Request JSON", "onRequestJson",             false,  false, Theme.COMMENT),
+    HTTP("HTTP", "onHttpResponse",                       false,  false, Theme.COMMENT),
+    RESPONSE("Response JSON", "onResponseJson",          false,  false, Theme.COMMENT),
+    RESPONSE_INFO("Model and id", "onResponseInfo",      false,  false, Theme.COMMENT),
+    THINKING("Thinking", "onThinking",                   true,   false, Theme.ORANGE),
+    REDACTED_THINKING("Redacted thinking", "onRedactedThinking", false, false, Theme.ORANGE),
+    TEXT("Text", "onText",                               true,   false, Theme.FOREGROUND),
+    TOOL_CALL("Tool call", "onToolCall",                 true,   false, Theme.CYAN),
+    TOOL_RESULT("Tool result", "onToolResult",           true,   true,  Theme.CYAN),
+    TOOL_DENIED("Tool denied", "onToolDenied",           true,   false, Theme.RED),
+    SERVER_BLOCK("Server tool block", "onServerBlock",   true,   true,  Theme.CYAN),
+    UNKNOWN_BLOCK("Unknown block", "onUnknownBlock",     true,   false, Theme.RED),
+    USAGE("Tokens", "onUsage",                           false,  false, Theme.COMMENT),
+    STOP_REASON("Stop reason", "onStopReason",           false,  false, Theme.COMMENT),
+    FINISHED("Finished", "onTaskFinished",               false,  true,  Theme.GREEN),
+    ERROR("Error", "onError",                            true,   false, Theme.RED),
+    CONVERSATION("Conversation", "onConversationOpened", true,   false, Theme.COMMENT);
 
     private final String label;
     private final String hook;
     private final boolean shownByDefault;
+    private final boolean stepByDefault;
     private final Color color;
 
-    EventKind(String label, String hook, boolean shownByDefault, Color color) {
+    EventKind(String label, String hook, boolean shownByDefault, boolean stepByDefault, Color color) {
         this.label = label;
         this.hook = hook;
         this.shownByDefault = shownByDefault;
+        this.stepByDefault = stepByDefault;
         this.color = color;
     }
 
@@ -45,21 +53,17 @@ enum EventKind {
         return hook;
     }
 
+    /** Shown as a header in the Agent page chat unless you change it. */
     boolean shownByDefault() {
         return shownByDefault;
     }
 
-    /** Text color in the table; null means the normal color. */
-    Color color() {
-        return color;
+    /** Listed in the User page's Steps column unless you change it. */
+    boolean stepByDefault() {
+        return stepByDefault;
     }
 
-    private static final class Colors {
-        static final Color GRAY = new Color(0x6B6B6B);
-        static final Color PURPLE = new Color(0x5B2A86);
-        static final Color AMBER = new Color(0x8A5A00);
-        static final Color BLUE = new Color(0x1F5FA8);
-        static final Color RED = new Color(0xB00020);
-        static final Color GREEN = new Color(0x1B7F3B);
+    Color color() {
+        return color;
     }
 }

@@ -40,6 +40,13 @@ public interface AgentControl extends AutoCloseable {
     List<ChatEntry> transcript();
 
     /**
+     * Every listener call made while the agents worked in a conversation, oldest first,
+     * including those from earlier runs of the app (they are saved with the conversation).
+     * Replay them to show a reopened conversation's events and steps again.
+     */
+    List<RecordedEvent> recordedEvents(String conversationId);
+
+    /**
      * Continues an earlier conversation. The Agent moves to the provider and model the
      * conversation was held on.
      *

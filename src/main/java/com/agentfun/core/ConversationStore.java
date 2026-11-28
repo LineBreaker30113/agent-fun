@@ -2,6 +2,8 @@ package com.agentfun.core;
 
 import com.agentfun.api.ChatEntry;
 import com.agentfun.api.Provider;
+import com.agentfun.api.RecordedEvent;
+import com.agentfun.api.Role;
 import com.anthropic.core.ObjectMappers;
 import com.anthropic.models.messages.MessageParam;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -25,7 +27,8 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Saves each conversation as one JSON file, e.g. {@code 2026-11-28_031502-4f2a.json}.
+ * Saves each conversation as one JSON file, e.g. {@code 2026-11-28_031502-4f2a.json}: its chat,
+ * the full model history, and the recorded listener calls (events).
  *
  * <p>Folder: {@code ~/.local/share/agent-fun/conversations}, or {@code $AGENT_FUN_DATA_DIR}.
  * The folder is readable only by you (700) and so is every file (600), because conversations
@@ -103,6 +106,15 @@ final class ConversationStore {
         for (MessageParam message : conversation.history) {
             history.add(JSON.valueToTree(message));
         }
+        ArrayNode events = root.putArray("events");
+        for (RecordedEvent event : conversation.events) {
+            ObjectNode node = events.addObject()
+                    .put("role", event.role().name())
+                    .put("time", event.time().toString())
+                    .put("hook", event.hook());
+            ArrayNode values = node.putArray("values");
+            event.values().forEach(values::add);
+        }
 
         // Write to a private temporary file, then move it into place, so a crash never leaves half a file.
         Path target = file(conversation.id);
@@ -144,6 +156,15 @@ final class ConversationStore {
         }
         for (JsonNode message : root.path("history")) {
             conversation.history.add(JSON.treeToValue(message, MessageParam.class));
+        }
+        for (JsonNode event : root.path("events")) {  // missing in files saved before events were kept
+            List<String> values = new ArrayList<>();
+            event.path("values").forEach(value -> values.add(value.asText()));
+            conversation.events.add(new RecordedEvent(
+                    Role.valueOf(event.path("role").asText()),
+                    Instant.parse(event.path("time").asText()),
+                    event.path("hook").asText(),
+                    List.copyOf(values)));
         }
         return conversation;
     }

@@ -2,7 +2,6 @@ package com.agentfun.ui;
 
 import com.agentfun.api.Role;
 
-import javax.swing.table.AbstractTableModel;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -11,39 +10,69 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Every event received, plus the filtered list the table shows. Nothing is thrown away when
- * a kind is hidden, so showing it again brings back its earlier events too. Swing thread only.
+ * Every event received this session, each tagged with the conversation it belongs to, plus
+ * what the Agent page decided to show: which kinds appear as headers in its chat, which count
+ * as steps on the User page, and whether the latest step shows under the User page chat.
+ * Nothing is thrown away when a kind is hidden, so ticking it again brings its earlier events
+ * back. Swing thread only.
  */
-final class EventLog extends AbstractTableModel {
+final class EventLog {
 
-    record Row(LocalTime time, Role role, int step, EventKind kind, String summary, String detail) {
+    /**
+     * @param id             unique within the session (0 until stored)
+     * @param bubble         for your messages and the answers: the text the chat shows; otherwise null
+     * @param outcome        for answers: done, stopped, error, ...; otherwise empty
+     * @param stepSymbol     how the Steps column marks it: ✓ done, ✗ failed, ⊘ denied, → asked, • noted
+     * @param stepLabel      its short line in the Steps column, e.g. "get_current_time" or "Answer"
+     * @param conversationId set when stored
+     */
+    record Row(long id, LocalTime time, Role role, int step, EventKind kind, String summary, String detail,
+               String bubble, String outcome, String stepSymbol, String stepLabel, String conversationId) {
+
+        /** The full content: the detail, or the summary when there is no more to it. */
+        String content() {
+            return detail.isEmpty() ? summary : detail;
+        }
     }
 
     static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
-    private static final String[] COLUMNS = {"Time", "Agent", "Step", "Kind", "Summary"};
 
-    private final List<Row> all = new ArrayList<>();
-    private final List<Row> visible = new ArrayList<>();
+    private final List<Row> rows = new ArrayList<>();
     private final EnumSet<EventKind> shownKinds = EnumSet.noneOf(EventKind.class);
+    private final EnumSet<EventKind> stepKinds = EnumSet.noneOf(EventKind.class);
     private final EnumSet<Role> shownRoles = EnumSet.allOf(Role.class);
+    private boolean lastStepInChat = true;
+    private long nextId = 1;
 
     EventLog() {
         for (EventKind kind : EventKind.values()) {
             if (kind.shownByDefault()) {
                 shownKinds.add(kind);
             }
+            if (kind.stepByDefault()) {
+                stepKinds.add(kind);
+            }
         }
     }
 
-    /** Returns true if the new row is visible under the current filter. */
-    boolean add(Row row) {
-        all.add(row);
-        if (!isShown(row)) {
-            return false;
-        }
-        visible.add(row);
-        fireTableRowsInserted(visible.size() - 1, visible.size() - 1);
-        return true;
+    /** Stores an event as part of a conversation and returns the stored row. */
+    Row add(Row row, String conversationId) {
+        Row stored = new Row(nextId++, row.time(), row.role(), row.step(), row.kind(), row.summary(), row.detail(),
+                row.bubble(), row.outcome(), row.stepSymbol(), row.stepLabel(), conversationId);
+        rows.add(stored);
+        return stored;
+    }
+
+    /** This session's events of one conversation, oldest first. */
+    List<Row> rowsFor(String conversationId) {
+        return rows.stream().filter(row -> row.conversationId().equals(conversationId)).toList();
+    }
+
+    // ---- Headers in the Agent page chat ----
+
+    /** Whether the "Show events" filter lets this event's header show. */
+    boolean isShown(Row row) {
+        return shownKinds.contains(row.kind()) && shownRoles.contains(row.role());
     }
 
     boolean isKindShown(EventKind kind) {
@@ -51,18 +80,12 @@ final class EventLog extends AbstractTableModel {
     }
 
     void setKindShown(EventKind kind, boolean shown) {
-        if (shown) {
-            shownKinds.add(kind);
-        } else {
-            shownKinds.remove(kind);
-        }
-        refilter();
+        set(shownKinds, kind, shown);
     }
 
     void showOnly(Set<EventKind> kinds) {
         shownKinds.clear();
         shownKinds.addAll(kinds);
-        refilter();
     }
 
     void setRoleShown(Role role, boolean shown) {
@@ -71,67 +94,41 @@ final class EventLog extends AbstractTableModel {
         } else {
             shownRoles.remove(role);
         }
-        refilter();
     }
 
-    void clear() {
-        all.clear();
-        visible.clear();
-        fireTableDataChanged();
+    // ---- Steps on the User page ----
+
+    boolean isStep(Row row) {
+        return stepKinds.contains(row.kind());
     }
 
-    Row rowAt(int index) {
-        return visible.get(index);
+    boolean isStepKind(EventKind kind) {
+        return stepKinds.contains(kind);
     }
 
-    /** Position of this exact row in the table, or -1 when it is hidden. */
-    int indexOf(Row row) {
-        for (int i = 0; i < visible.size(); i++) {
-            if (visible.get(i) == row) {
-                return i;
-            }
+    void setStepKind(EventKind kind, boolean step) {
+        set(stepKinds, kind, step);
+    }
+
+    void stepsOnly(Set<EventKind> kinds) {
+        stepKinds.clear();
+        stepKinds.addAll(kinds);
+    }
+
+    /** Whether the User page chat shows the latest step's content while the agent works. */
+    boolean isLastStepInChat() {
+        return lastStepInChat;
+    }
+
+    void setLastStepInChat(boolean shown) {
+        lastStepInChat = shown;
+    }
+
+    private static void set(EnumSet<EventKind> set, EventKind kind, boolean on) {
+        if (on) {
+            set.add(kind);
+        } else {
+            set.remove(kind);
         }
-        return -1;
-    }
-
-    private boolean isShown(Row row) {
-        return shownKinds.contains(row.kind()) && shownRoles.contains(row.role());
-    }
-
-    private void refilter() {
-        visible.clear();
-        for (Row row : all) {
-            if (isShown(row)) {
-                visible.add(row);
-            }
-        }
-        fireTableDataChanged();
-    }
-
-    @Override
-    public int getRowCount() {
-        return visible.size();
-    }
-
-    @Override
-    public int getColumnCount() {
-        return COLUMNS.length;
-    }
-
-    @Override
-    public String getColumnName(int column) {
-        return COLUMNS[column];
-    }
-
-    @Override
-    public Object getValueAt(int rowIndex, int column) {
-        Row row = visible.get(rowIndex);
-        return switch (column) {
-            case 0 -> row.time().format(TIME);
-            case 1 -> row.role().displayName();
-            case 2 -> row.step() > 0 ? String.valueOf(row.step()) : "";
-            case 3 -> row.kind().label();
-            default -> row.summary();
-        };
     }
 }

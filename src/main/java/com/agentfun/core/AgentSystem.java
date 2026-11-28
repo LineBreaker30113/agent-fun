@@ -6,6 +6,7 @@ import com.agentfun.api.ChatEntry;
 import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Effort;
 import com.agentfun.api.Provider;
+import com.agentfun.api.RecordedEvent;
 import com.agentfun.api.Role;
 import com.agentfun.api.ToolApprover;
 import com.anthropic.client.AnthropicClient;
@@ -60,6 +61,7 @@ public final class AgentSystem implements AgentControl {
     private final Map<Provider, AnthropicClient> clients = new EnumMap<>(Provider.class);
     private final Map<String, Conversation> conversations = new LinkedHashMap<>();  // guarded by this
     private Conversation current;                                                    // guarded by this
+    private Conversation recording;                // the one a task is running in; guarded by this
     private final ModelAgent agent;
     private final ModelAgent optimizer;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
@@ -77,6 +79,8 @@ public final class AgentSystem implements AgentControl {
         this.store = new ConversationStore(dataFolder);
         agent = new ModelAgent(Role.AGENT, AGENT_PROMPT, new Tools(Path.of("")), true, 10, 16_000);
         optimizer = new ModelAgent(Role.OPTIMIZER, OPTIMIZER_PROMPT, null, false, 1, 16_000);
+        agent.listeners().add(new EventRecorder(Role.AGENT, this::record));
+        optimizer.listeners().add(new EventRecorder(Role.OPTIMIZER, this::record));
         AnthropicClient client = clientFor(initial);
         for (Role role : Role.values()) {
             agentFor(role).use(initial, client, initial.defaultModel(), initial.defaultEffort(role));
@@ -156,13 +160,20 @@ public final class AgentSystem implements AgentControl {
             conversation = current;
             conversation.titleFrom(task);
             conversation.transcript.add(new ChatEntry(ChatEntry.Speaker.YOU, task, "", Instant.now()));
+            recording = conversation;  // the EventRecorders file every listener call under it
         }
-        ModelAgent.Result result = agent.runTask(task);
-        record(conversation, ChatEntry.Speaker.AGENT, result);
-        if (optimizerEnabled && !stopRequested && result.done() && !result.finalText().isBlank()) {
-            ModelAgent.Result rewrite = optimizer.runTask(
-                    "<task>\n" + task + "\n</task>\n\n<response>\n" + result.finalText() + "\n</response>");
-            record(conversation, ChatEntry.Speaker.OPTIMIZER, rewrite);
+        try {
+            ModelAgent.Result result = agent.runTask(task);
+            record(conversation, ChatEntry.Speaker.AGENT, result);
+            if (optimizerEnabled && !stopRequested && result.done() && !result.finalText().isBlank()) {
+                ModelAgent.Result rewrite = optimizer.runTask(
+                        "<task>\n" + task + "\n</task>\n\n<response>\n" + result.finalText() + "\n</response>");
+                record(conversation, ChatEntry.Speaker.OPTIMIZER, rewrite);
+            }
+        } finally {
+            synchronized (this) {
+                recording = null;
+            }
         }
         synchronized (this) {
             conversation.provider = agent.provider();
@@ -179,6 +190,18 @@ public final class AgentSystem implements AgentControl {
     private synchronized void record(Conversation conversation, ChatEntry.Speaker speaker, ModelAgent.Result result) {
         String text = !result.finalText().isBlank() ? result.finalText() : result.error();
         conversation.transcript.add(new ChatEntry(speaker, text, result.outcome(), Instant.now()));
+    }
+
+    /** Called by the EventRecorders for every listener call; kept while a task runs. */
+    private synchronized void record(RecordedEvent event) {
+        if (recording != null) {
+            recording.events.add(event);
+        }
+    }
+
+    @Override
+    public synchronized List<RecordedEvent> recordedEvents(String conversationId) {
+        return List.copyOf(find(conversationId).events);
     }
 
     @Override

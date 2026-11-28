@@ -12,6 +12,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <anthropic.version>3.14.0</anthropic.version>
         <slf4j.version>2.0.16</slf4j.version>
+        <flatlaf.version>3.8</flatlaf.version>
         <!-- What exec:java runs; override with -Dexec.mainClass=... (e.g. com.agentfun.GuiPreview) -->
         <exec.mainClass>com.agentfun.AgentApp</exec.mainClass>
     </properties>
@@ -22,6 +23,18 @@
             <groupId>com.anthropic</groupId>
             <artifactId>anthropic-java</artifactId>
             <version>${anthropic.version}</version>
+        </dependency>
+
+        <!-- Look and feel: FlatLaf with the Dracula theme from its IntelliJ theme pack -->
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>${flatlaf.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf-intellij-themes</artifactId>
+            <version>${flatlaf.version}</version>
         </dependency>
 
         <!-- Logging -->

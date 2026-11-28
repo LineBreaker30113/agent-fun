@@ -3,6 +3,7 @@ package com.agentfun.core;
 import com.agentfun.api.ChatEntry;
 import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Provider;
+import com.agentfun.api.RecordedEvent;
 import com.anthropic.models.messages.MessageParam;
 
 import java.time.Instant;
@@ -27,6 +28,8 @@ final class Conversation {
     Instant updated;
     final List<ChatEntry> transcript = new ArrayList<>();
     final List<MessageParam> history = new ArrayList<>();
+    /** Every listener call while the agents worked here, so events and steps survive a restart. */
+    final List<RecordedEvent> events = new ArrayList<>();
 
     Conversation(String id, String title, Provider provider, String model, Instant created, Instant updated) {
         this.id = id;
