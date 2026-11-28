@@ -139,6 +139,7 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 | `mvnw`, `mvnw.cmd`, `.mvn/` | Maven wrapper, for machines without Maven. |
 | `README.md` | What it is and how to run it. |
 | `docs/GUIDE.md` | This guide. |
+| `docs/COORDINATOR-PLAN.md` | Plan, not built yet: the coordinator interface for sub-agents (sizes, the launch / merge / keep decision with a budget, fixes for the local qwen3:8b). |
 | `docs/screenshot*.png` | The README pictures: both pages and a step's window (made by `GuiPreview --screenshot`). |
 | `LICENSE` | MIT. |
 | `.gitignore` | Keeps build output, IDE files and local tool settings out of git. |
