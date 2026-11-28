@@ -11,17 +11,16 @@ more often.
 ## The idea
 
 Every agent first lists the subtasks of its goal, each with a size. A tool, the **coordinator
-interface**, decides from the sizes and a budget which subtasks get an agent of their own, which
-are merged into one shared sub-agent, and which the agent does itself. The agent then does its own
-part, the sub-agents' results come back, and everything is merged into one place.
+interface**, uses the sizes and a threshold to decide which subtasks get an agent of their own,
+which are merged into one shared sub-agent, and which the agent does itself. The agent then does
+its own part, the sub-agents' results come back, and everything is merged into one place.
 
 The coordinator also takes over what a small local model does badly: arithmetic, bookkeeping,
 keeping the checklist, and checking results (see [Fixes for qwen3:8b](#fixes-for-qwen38b)).
 
 ## Sizes
 
-- The main agent states the size of its whole task, for example 55.6. (Fixing it at 100 would make
-  every size read as "% of the whole job"; either works, only ratios matter.)
+- The main agent's task has a size, for example 55.6.
 - Every agent lists its subtasks with their sizes in the same unit, for example 15, 10.6, 11, 6
   and 13. Each subtask is smaller than the task, so its negligibility (task size / subtask size) is
   always above 1.
@@ -30,47 +29,52 @@ keeping the checklist, and checking results (see [Fixes for qwen3:8b](#fixes-for
 - If the listed sizes add up to more than the task, the coordinator scales them all down in
   proportion, so small estimation errors disappear instead of adding up. What the list leaves
   out (sizes adding up to less) is the agent's own work, such as merging the results.
+- The threshold is in the same unit as the sizes, so the main task's size has to mean the same
+  thing in every run. Either fix it (say at 100, so every size reads as "% of the whole job"), or
+  let the model pick it and give the threshold as a share of it.
 
 ## The decision: launch, merge, or keep
 
-The **budget** is the number of sub-agents the whole tree may have. It flows down the tree in
-proportion to size: a piece of size `s` from an agent of size `S` with budget `b` gets the budget
-share `b·s/S`. A launched sub-agent pays 1 for itself and passes the rest down.
+The **threshold** `T` is the smallest size worth a new sub-agent. It is one constant, the same at
+every level of the tree.
 
 ```
-decide(S, b, subtasks):                     S = this agent's size, b = its budget
+decide(S, subtasks):                        S = this agent's size, T = the threshold
     if sum(subtasks) > S: scale them down to add up to S
-    T = e · S / b                           threshold: a piece is worth an agent when its budget share is at least e
-    launch = every subtask with size ≥ T, biggest first
-    take the rest, smallest first, and fill a bundle until it reaches T:
+    limit = S / 2                           no sub-agent gets more than half of its parent's task (negligibility ≥ 2)
+    launch = every subtask with T ≤ size ≤ limit, biggest first
+    take the rest, smallest first, and fill a bundle until it reaches T (never past the limit):
         launch the bundle as ONE merged sub-agent, start the next bundle
-    keep = the last bundle that didn't reach T (less than T in total): done by this agent itself
-    each launched piece of size s gets the budget  b·s/S − 1
+    keep = whatever is left: done by this agent itself
 ```
 
-**The example** (task 55.6, budget 12): T = e · 55.6 / 12 = **12.59**
+**The example** (task 55.6, threshold 12, limit 27.8):
 
 | Subtask | Decision | Why |
 |---|---|---|
-| 15 | launches, budget 2.24 | ≥ 12.59 |
-| 13 | launches, budget 1.81 | ≥ 12.59 |
-| 6 + 10.6 | merged into one sub-agent (16.6), budget 2.58 | smallest first: 6 alone is too small, 6 + 10.6 reaches 12.59 |
-| 11 | the main agent does it | alone it can't reach 12.59 |
+| 15 | launches | 12 ≤ 15 ≤ 27.8 |
+| 13 | launches | 12 ≤ 13 ≤ 27.8 |
+| 6 + 10.6 | merged into one sub-agent (16.6) | smallest first: 6 alone is too small, 6 + 10.6 reaches 12 |
+| 11 | the main agent does it | alone it can't reach 12 |
 
-Here the three sub-agents can't launch any of their own, because a launch needs a budget share of
-at least e (≈ 2.72), and their budgets are below that.
+Here the three sub-agents launch none of their own: each is less than 2 × 12 in size, so any
+sub-agent of theirs would be either under the threshold or over half of their task.
+
+**Why the half-size limit (negligibility ≥ 2):** without it, an agent whose size is under 2T can
+launch only by handing one sub-agent most of its work, and that sub-agent can do the same. In
+simulations without the limit, about half of all sub-agents got more than ¾ of their parent's
+task, and every tree ran into the depth cap through such chains. With the limit there were none.
+The limit is a setting: 2 is a suggestion, and any minimum negligibility above 1 works.
 
 **Properties**
 
 - **No randomness.** The same sizes always give the same decisions.
-- **The budget is a hard limit.** A launched piece uses 1 and passes at most the rest of its share
-  on, so a tree never has more sub-agents than the budget. This holds by construction, and in
-  30,000 simulated trees none went over.
-- **Branches are limited.** An agent's launches and bundles are each at least T, so it can have at
-  most S/T = b/e of them, however many subtasks it lists.
-- **Every agent's own part is small.** What an agent keeps is less than T, so it can do its own
-  part thoroughly.
-- **Depth is limited** by the budget, since each level pays 1 per agent, plus a hard cap (6).
+- **Fewer agents for bigger thresholds.** Every launch and bundle is at least T, so an agent has
+  at most S/T of them, and each level of the tree has at most (main size)/T sub-agents.
+- **The tree stops by itself.** An agent smaller than 2T can't launch anything and does its whole
+  task itself. Sizes at least halve at every level, so the depth is at most
+  log₂(main size / T), plus a hard cap (6).
+- **Every agent's own part is small:** less than T, except when the limit stops a bundle.
 - **Listing is free.** Small subtasks are merged or kept, never dropped, so an agent loses nothing
   by listing every subtask it sees. The complete list is what fights laziness.
 
@@ -78,34 +82,32 @@ The earlier "sub-agent degree" and the launch chance are no longer needed for th
 want to see the degree, the coordinator can still compute it: with sizes, the degree recursion
 `(d + e⁻¹)·n` works out to *(sum of all ancestors' sizes) / (e × own size)*.
 
-## Budget and depth
+## Threshold and depth
 
-Simulated with random plans (3–8 subtasks per agent, uneven sizes), depth capped at 6, 5,000 runs
-per budget:
+Simulated with the main task at 100, random plans (3–8 subtasks per agent, uneven sizes, up to
+15% kept as the agent's own work), the half-size limit, and depth capped at 6. 3,000–5,000 runs per
+threshold:
 
-| Budget | Sub-agents used (median / max) | Depth (median / max) |
-|---|---|---|
-| 12 | 4 / 6 | 2 / 4 |
-| 30 | 10 / 14 | 3 / 5 |
-| 100 | 33 / 41 | 4 / 6 |
-| 300 | 94 / 113 | 5 / 6 |
-| 1000 | 291 / 343 | 6 / 6 |
+| Threshold (% of the job) | Sub-agents (median / max) | Depth (median / max) | Runs reaching depth 6 |
+|---|---|---|---|
+| 12 | 5 / 9 | 2 / 3 | 0% |
+| 3 | 20 / 29 | 3 / 4 | 0% |
+| 1 | 56 / 80 | 4 / 5 | 0% |
+| 0.5 | 103 / 146 | 4 / 6 | 1% |
+| 0.25 | 190 / 275 | 5 / 6 | 17% |
 
-About a third of the budget gets used: the rest is the price of the guarantee. **Level-6
-coordination needs a budget of about 300–1000**, so roughly 100–300 sub-agent runs. That is free
-on the local model, and on one machine they run one after another, so expect hours.
-
-Possible later change: hand a sub-agent's unused budget back for its later siblings. Still no
-randomness, but decisions would then depend on how earlier branches went.
+With real splits, sizes shrink about 3× per level, so **level-6 coordination needs a threshold of
+about 0.25% of the job or less, and around 200 sub-agent runs.** That is free on the local model,
+and on one machine they run one after another, so expect hours.
 
 ## The interface the agent sees
 
 Three tools with flat arguments, each described in one line with an example:
 
-1. **`plan_subtasks(subtasks: [{title, size, details}], task_size)`**: `task_size` only for the
-   main agent; a sub-agent's size comes with its task. The coordinator decides as above, launches
-   the agreed sub-agents and bundles right away (one call less for a small model), and answers
-   with each one's short result plus "Now do your own items: …".
+1. **`plan_subtasks(subtasks: [{title, size, details}])`**: a sub-agent's size comes with its
+   task; the main task's size is fixed or given once. The coordinator decides as above, launches the
+   agreed sub-agents and bundles right away (one call less for a small model), and answers with
+   each one's short result plus "Now do your own items: …".
 2. **`report_item(item, result)`**: the agent reports one of its own items as done.
 3. **`finish(answer)`**: refused while any item is still open. The refusal lists the open items.
 
@@ -122,7 +124,7 @@ answer is built from the full record.
 
 | Bottleneck | What the coordinator does |
 |---|---|
-| Arithmetic and keeping numbers consistent | All math in Java: scaling sizes, thresholds, budgets. The model only compares its subtasks with each other. |
+| Arithmetic and keeping numbers consistent | All math in Java: scaling sizes, limits, decisions. The model only compares its subtasks with each other. |
 | Skipping subtasks | The checklist lives in the coordinator, not in the model's memory; `finish` is refused while items are open. |
 | Losing the goal in a long context | Each sub-agent starts fresh with only its subtask, its size and a one-line parent goal. Every tool result ends with the next step. |
 | Malformed tool calls (broken JSON, numbers as strings, missing fields) | Lenient parsing (`"15"` counts as 15); otherwise one specific error with a correct example, never a crash. |
@@ -138,7 +140,7 @@ concrete "when X, do Y" rules (the earlier `AGENT_PROMPT` draft) is still worth 
 
 ## Building it in this project
 
-- **`core/Coordinator`** (new): the tree (sizes, budgets, checklist, results), `decide`, launching
+- **`core/Coordinator`** (new): the tree (sizes, checklist, results), `decide`, launching
   sub-agents, the YES/NO check, the merged record.
 - **Sub-agents:** new `ModelAgent` instances with an empty history and a sub-agent prompt, run on
   the worker thread inside the tool call. Sequential runs suit one local Ollama anyway.
@@ -148,10 +150,11 @@ concrete "when X, do Y" rules (the earlier `AGENT_PROMPT` draft) is still worth 
   show the tree, and the Agent page could filter by sub-agent.
 - **Saving:** the tree and the record go into the conversation file, like the events.
 - **Checks:** canned coordinator replies on the fake server; a check that the example gives exactly
-  the table above, and one that random trees never exceed the budget.
+  the table above, and one that no sub-agent ever gets more than the limit.
 
 ## Open questions
 
-- Should the main agent's size be fixed at 100, or chosen by the model?
-- Hand unused budget back to later siblings, or keep the strict, simpler version?
-- Which settings belong on the Agent page: budget, depth cap, the YES/NO check on or off?
+- Fix the main task's size (at 100), or let the model pick it and give the threshold as a share?
+- The minimum negligibility for a launch: 2, or another value?
+- Which settings belong on the Agent page: threshold, minimum negligibility, depth cap, the YES/NO
+  check on or off?
