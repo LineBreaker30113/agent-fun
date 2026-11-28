@@ -2,8 +2,11 @@ package com.agentfun.ui;
 
 import com.agentfun.api.AgentControl;
 import com.agentfun.api.AgentListener;
+import com.agentfun.api.ChatEntry;
+import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Role;
 
+import java.util.List;
 import java.util.Scanner;
 
 /**
@@ -19,7 +22,8 @@ public final class ConsoleUi {
         for (Role role : Role.values()) {
             control.addListener(role, new Printer(role));
         }
-        System.out.println("Agent Fun (console). Type a task and press Enter. /new starts a new chat, /quit exits.");
+        System.out.println("Agent Fun (console). Type a message and press Enter.");
+        System.out.println("  /new  new conversation   /list  saved conversations   /open N  continue number N   /quit");
         for (Role role : Role.values()) {
             System.out.printf("  %s: %s, %s%s%n", role.displayName(), control.provider(role), control.model(role),
                     control.effort(role) == null ? "" : ", effort " + control.effort(role));
@@ -39,6 +43,28 @@ public final class ConsoleUi {
             }
             if (line.equals("/new")) {
                 control.newConversation();
+                continue;
+            }
+            if (line.equals("/list")) {
+                List<ConversationInfo> all = control.conversations();
+                String currentId = control.currentConversation().id();
+                for (int i = 0; i < all.size(); i++) {
+                    ConversationInfo c = all.get(i);
+                    System.out.printf("  %s%d. %s  (%s, %d messages)%n", c.id().equals(currentId) ? "*" : " ",
+                            i + 1, c.title(), c.provider(), c.turns());
+                }
+                continue;
+            }
+            if (line.startsWith("/open ")) {
+                try {
+                    int number = Integer.parseInt(line.substring(6).strip());
+                    control.openConversation(control.conversations().get(number - 1).id());
+                    for (ChatEntry entry : control.transcript()) {
+                        System.out.println("  " + entry.speaker() + ": " + entry.text());
+                    }
+                } catch (RuntimeException e) {
+                    System.out.println("  Couldn't open it: " + e.getMessage() + " (see /list for the numbers)");
+                }
                 continue;
             }
             control.submit(line).join();
@@ -160,8 +186,8 @@ public final class ConsoleUi {
         }
 
         @Override
-        public void onConversationCleared() {
-            print("new chat started");
+        public void onConversationOpened(String conversationId, String title) {
+            print("conversation: " + title);
         }
     }
 }

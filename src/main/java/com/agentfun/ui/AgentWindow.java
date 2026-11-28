@@ -1,6 +1,8 @@
 package com.agentfun.ui;
 
 import com.agentfun.api.AgentControl;
+import com.agentfun.api.ChatEntry;
+import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Effort;
 import com.agentfun.api.Provider;
 import com.agentfun.api.Role;
@@ -21,7 +23,6 @@ import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
-import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
@@ -38,11 +39,13 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
+import java.awt.Insets;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.lang.reflect.InvocationTargetException;
+import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.Map;
@@ -54,8 +57,12 @@ import java.util.function.Predicate;
  * The Swing front end. It reaches the agents only through {@link AgentControl} (to steer them)
  * and {@link GuiListener} (to receive their data); it knows nothing about how they work.
  *
- * <p>Left: every event, filtered by the "Show" checkboxes, with the selected one in full below.
- * Right: the agent's final answer and the Conversation Optimizer's version of it.
+ * <pre>
+ *   top:    each agent's provider, model and effort; the "Show" filters for the event log
+ *   left:   conversations ({@link ConversationList})
+ *   middle: every event, filtered, with the selected one in full below
+ *   right:  the current conversation as a chat, with the message box ({@link ChatView})
+ * </pre>
  */
 public final class AgentWindow {
 
@@ -64,20 +71,17 @@ public final class AgentWindow {
     private final EventLog log = new EventLog();
     private final JTable table = new JTable(log);
     private final JTextArea detail = textArea(true);
-    private final JTextArea agentAnswer = textArea(false);
-    private final JTextArea optimizedAnswer = textArea(false);
-    private final JTextField taskField = new JTextField();
-    private final JButton runButton = new JButton("Run");
-    private final JButton stopButton = new JButton("Stop");
-    private final JButton newChatButton = new JButton("New chat");
+    private final ChatView chat;
+    private final ConversationList conversations;
     private final JCheckBox followLatest = new JCheckBox("Follow latest", true);
     private final Map<EventKind, JCheckBox> kindBoxes = new EnumMap<>(EventKind.class);
     private final JLabel status = new JLabel(" ");
     private final Map<Role, long[]> tokens = new EnumMap<>(Role.class);
-    private final JSplitPane center;
-    private final JSplitPane events;
-    private final JSplitPane answers;
     private final Map<Role, RoleControls> roleControls = new EnumMap<>(Role.class);
+    private final JSplitPane outer;
+    private final JSplitPane inner;
+    private final JSplitPane events;
+    private String agentError = "";
     private boolean running;
 
     private AgentWindow(AgentControl control) {
@@ -86,28 +90,29 @@ public final class AgentWindow {
             tokens.put(role, new long[4]);
             roleControls.put(role, new RoleControls(role));
         }
+        chat = new ChatView(this::send, control::stop);
+        conversations = new ConversationList(this::openConversation, this::newConversation,
+                this::renameConversation, this::deleteConversation);
 
         JPanel top = new JPanel();
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
-        top.add(row(taskRow()));
         top.add(row(agentRow()));
         top.add(row(optimizerRow()));
         top.add(row(filterPanel()));
 
         setUpTable();
         events = split(JSplitPane.VERTICAL_SPLIT, new JScrollPane(table), titled("Selected event", detail), 0.62);
-        answers = split(JSplitPane.VERTICAL_SPLIT, titled("Agent's answer", agentAnswer),
-                titled("Optimized answer (Conversation Optimizer)", optimizedAnswer), 0.5);
-        center = split(JSplitPane.HORIZONTAL_SPLIT, events, answers, 0.6);
+        inner = split(JSplitPane.HORIZONTAL_SPLIT, events, chat.component(), 0.5);
+        outer = split(JSplitPane.HORIZONTAL_SPLIT, conversations.component(), inner, 0.0);
 
         JPanel root = new JPanel(new BorderLayout(0, 6));
         root.setBorder(new EmptyBorder(8, 8, 6, 8));
         root.add(top, BorderLayout.NORTH);
-        root.add(center, BorderLayout.CENTER);
+        root.add(outer, BorderLayout.CENTER);
         root.add(status, BorderLayout.SOUTH);
 
         frame.setContentPane(root);
-        frame.setSize(1300, 840);
+        frame.setSize(1440, 880);
         frame.setLocationRelativeTo(null);
         frame.setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
@@ -117,6 +122,7 @@ public final class AgentWindow {
             }
         });
         setRunning(false);
+        reloadConversation();
     }
 
     // ---- Public entry points ----------------------------------------------------------------
@@ -139,9 +145,10 @@ public final class AgentWindow {
     public void show() {
         frame.setVisible(true);
         SwingUtilities.invokeLater(() -> {
-            center.setDividerLocation(0.6);
+            outer.setDividerLocation(250);
+            inner.setDividerLocation(0.52);
             events.setDividerLocation(0.62);
-            answers.setDividerLocation(0.5);
+            chat.focusInput();
         });
     }
 
@@ -149,10 +156,10 @@ public final class AgentWindow {
         return frame;
     }
 
-    /** Same as typing the task and pressing Run. Call on the Swing thread. */
-    public void submit(String task) {
-        taskField.setText(task);
-        run();
+    /** Same as typing the message and pressing Send. Call on the Swing thread. */
+    public void submit(String message) {
+        chat.setInput(message);
+        send();
     }
 
     // ---- Called by GuiListener, on the Swing thread ---------------------------------------
@@ -172,44 +179,115 @@ public final class AgentWindow {
         updateStatus();
     }
 
-    void showAnswer(Role role, String outcome, String text) {
-        String shown = "done".equals(outcome) ? text : "[" + outcome + "]" + (text.isBlank() ? "" : "\n\n" + text);
-        JTextArea area = role == Role.AGENT ? agentAnswer : optimizedAnswer;
-        area.setText(shown);
-        area.setCaretPosition(0);
+    void taskStarted(Role role, String task) {
+        if (role == Role.AGENT) {
+            agentError = "";
+            chat.add(new ChatEntry(ChatEntry.Speaker.YOU, task, "", Instant.now()));
+            chat.setWorking("Agent is working…");
+        } else {
+            chat.setWorking("Conversation Optimizer is rewriting the answer…");
+        }
+    }
+
+    void taskError(Role role, String message) {
+        if (role == Role.AGENT) {
+            agentError = message;
+        }
+    }
+
+    void taskFinished(Role role, String outcome, String text) {
+        ChatEntry.Speaker speaker = role == Role.AGENT ? ChatEntry.Speaker.AGENT : ChatEntry.Speaker.OPTIMIZER;
+        String shown = text.isBlank() && role == Role.AGENT ? agentError : text;
+        chat.add(new ChatEntry(speaker, shown, outcome, Instant.now()));
+        chat.setWorking("");
+    }
+
+    /** The Agent moved to another conversation: show it, refresh the list and its provider/model. */
+    void conversationOpened() {
+        reloadConversation();
+        roleControls.get(Role.AGENT).refresh();
     }
 
     // ---- Actions ----------------------------------------------------------------------------
 
-    private void run() {
-        String task = taskField.getText().strip();
-        if (task.isEmpty() || running) {
+    private void send() {
+        if (running) {
+            return;
+        }
+        String message = chat.takeInput();
+        if (message.isEmpty()) {
             return;
         }
         CompletableFuture<Void> done;
         try {
-            done = control.submit(task);
+            done = control.submit(message);
         } catch (RuntimeException e) {
+            chat.setInput(message);
             showError(e.getMessage());
             return;
         }
-        taskField.setText("");
-        agentAnswer.setText("");
-        optimizedAnswer.setText("");
         setRunning(true);
         done.whenComplete((ignored, error) -> SwingUtilities.invokeLater(() -> {
             setRunning(false);
+            reloadConversation();  // the saved version: new title, message count, final answers
             if (error != null) {
                 showError(String.valueOf(error));
             }
         }));
     }
 
-    private void newChat() {
+    /** Shows the current conversation and the list, as the agents' side has them. */
+    private void reloadConversation() {
+        chat.show(control.transcript());
+        refreshList();
+    }
+
+    private void refreshList() {
+        conversations.show(control.conversations(), control.currentConversation().id());
+    }
+
+    private void openConversation(String id) {
+        try {
+            control.openConversation(id);  // the listener event reloads the chat
+        } catch (RuntimeException e) {
+            refreshList();  // puts the selection back on the current conversation
+            showError(e.getMessage());
+        }
+    }
+
+    private void newConversation() {
         try {
             control.newConversation();
-            agentAnswer.setText("");
-            optimizedAnswer.setText("");
+            chat.focusInput();
+        } catch (RuntimeException e) {
+            showError(e.getMessage());
+        }
+    }
+
+    private void renameConversation(ConversationInfo conversation) {
+        Object title = JOptionPane.showInputDialog(frame, "New title:", "Rename conversation",
+                JOptionPane.PLAIN_MESSAGE, null, null, conversation.title());
+        if (title == null || title.toString().isBlank()) {
+            return;
+        }
+        try {
+            control.renameConversation(conversation.id(), title.toString());
+            refreshList();
+        } catch (RuntimeException e) {
+            showError(e.getMessage());
+        }
+    }
+
+    private void deleteConversation(ConversationInfo conversation) {
+        int choice = JOptionPane.showConfirmDialog(frame,
+                "Delete \"" + conversation.title() + "\"?\nIts saved file is removed; this can't be undone.",
+                "Delete conversation", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) {
+            return;
+        }
+        try {
+            control.deleteConversation(conversation.id());
+            reloadConversation();
         } catch (RuntimeException e) {
             showError(e.getMessage());
         }
@@ -241,10 +319,9 @@ public final class AgentWindow {
 
     private void setRunning(boolean running) {
         this.running = running;
-        runButton.setEnabled(!running);
-        newChatButton.setEnabled(!running);
-        stopButton.setEnabled(running);
-        roleControls.values().forEach(controls -> controls.provider.setEnabled(!running));  // can't switch mid-task
+        chat.setRunning(running);
+        conversations.setRunning(running);
+        roleControls.values().forEach(RoleControls::refreshEnabled);  // no provider switch mid-task
         updateStatus();
     }
 
@@ -272,25 +349,6 @@ public final class AgentWindow {
     }
 
     // ---- Layout -----------------------------------------------------------------------------
-
-    private JComponent taskRow() {
-        JPanel row = new JPanel(new BorderLayout(6, 0));
-        row.add(bold(new JLabel("Task ")), BorderLayout.WEST);
-        row.add(taskField, BorderLayout.CENTER);
-        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-        buttons.add(runButton);
-        buttons.add(stopButton);
-        buttons.add(newChatButton);
-        row.add(buttons, BorderLayout.EAST);
-
-        taskField.setToolTipText("Type a task and press Enter");
-        taskField.addActionListener(e -> run());
-        runButton.addActionListener(e -> run());
-        stopButton.addActionListener(e -> control.stop());
-        newChatButton.setToolTipText("Forget the conversation so far");
-        newChatButton.addActionListener(e -> newChat());
-        return row;
-    }
 
     private JComponent agentRow() {
         JPanel row = flow();
@@ -359,7 +417,7 @@ public final class AgentWindow {
         extras.add(followLatest);
 
         JPanel panel = new JPanel(new BorderLayout());
-        panel.setBorder(BorderFactory.createTitledBorder("Show"));
+        panel.setBorder(BorderFactory.createTitledBorder("Show in the event log"));
         panel.add(kinds, BorderLayout.CENTER);
         panel.add(extras, BorderLayout.SOUTH);
         return panel;
@@ -455,7 +513,9 @@ public final class AgentWindow {
         RoleControls(Role role) {
             this.role = role;
             provider.setSelectedItem(control.provider(role));
-            provider.setToolTipText("Where this agent's model runs. Local (Ollama) is free.");
+            provider.setToolTipText(role == Role.AGENT
+                    ? "Where this agent's model runs. Local (Ollama) is free. Switching starts a new conversation."
+                    : "Where this agent's model runs. Local (Ollama) is free.");
             model.setEditable(true);
             model.setPrototypeDisplayValue("kimi-k3.1-pro-highspeed  ");
             model.setToolTipText("Pick a model or type any model id this provider knows");
@@ -489,7 +549,7 @@ public final class AgentWindow {
                 return;
             }
             try {
-                control.setProvider(role, chosen);
+                control.setProvider(role, chosen);  // for the Agent, the listener event then shows the new conversation
             } catch (RuntimeException e) {
                 updating = true;
                 provider.setSelectedItem(control.provider(role));
@@ -498,16 +558,13 @@ public final class AgentWindow {
                 return;
             }
             refresh();
-            if (role == Role.AGENT) {
-                agentAnswer.setText("");
-                optimizedAnswer.setText("");
-            }
         }
 
-        /** Fills the model and effort lists from the agent's current provider. */
+        /** Fills the lists from the agent's current provider (opening a conversation can change it). */
         void refresh() {
             updating = true;
             Provider current = control.provider(role);
+            provider.setSelectedItem(current);
             modelItems.removeAllElements();
             current.models().forEach(modelItems::addElement);
             model.setSelectedItem(control.model(role));
@@ -516,15 +573,19 @@ public final class AgentWindow {
             effort.setSelectedItem(control.effort(role));
             effort.setToolTipText(current.hasEffort() ? "How hard the model thinks" : current.displayName() + " has no effort setting");
             updating = false;
-            setActive(active);
+            refreshEnabled();
         }
 
-        /** Greys the controls out (used when the optimizer is off). */
+        /** Greys the controls out when the optimizer is off. */
         void setActive(boolean on) {
             active = on;
-            provider.setEnabled(on && !running);
-            model.setEnabled(on);
-            effort.setEnabled(on && control.provider(role).hasEffort());
+            refreshEnabled();
+        }
+
+        void refreshEnabled() {
+            provider.setEnabled(active && !running);
+            model.setEnabled(active);
+            effort.setEnabled(active && control.provider(role).hasEffort());
         }
     }
 
@@ -561,7 +622,7 @@ public final class AgentWindow {
         area.setEditable(false);
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
-        area.setMargin(new java.awt.Insets(6, 8, 6, 8));
+        area.setMargin(new Insets(6, 8, 6, 8));
         if (monospaced) {
             area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
         }

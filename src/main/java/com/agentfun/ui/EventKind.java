@@ -22,7 +22,7 @@ enum EventKind {
     STOP_REASON("Stop reason", "onStopReason", false, Colors.GRAY),
     FINISHED("Finished", "onTaskFinished", true, Colors.GREEN),
     ERROR("Error", "onError", true, Colors.RED),
-    CLEARED("New chat", "onConversationCleared", true, Colors.GRAY);
+    CONVERSATION("Conversation", "onConversationOpened", true, Colors.GRAY);
 
     private final String label;
     private final String hook;

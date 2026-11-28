@@ -2,6 +2,8 @@ package com.agentfun.core;
 
 import com.agentfun.api.AgentControl;
 import com.agentfun.api.AgentListener;
+import com.agentfun.api.ChatEntry;
+import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Effort;
 import com.agentfun.api.Provider;
 import com.agentfun.api.Role;
@@ -11,7 +13,11 @@ import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -22,7 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The two agents behind {@link AgentControl}: the agent that does the work, and the
  * Conversation Optimizer that rewrites its final answer. Both run on one background thread,
- * one after the other. Each can use its own provider.
+ * one after the other. Each can use its own provider. The Agent continues one conversation
+ * at a time; all conversations are kept in a {@link ConversationStore}.
  */
 public final class AgentSystem implements AgentControl {
 
@@ -49,7 +56,10 @@ public final class AgentSystem implements AgentControl {
 
     private final KeySource keys;
     private final String originOverride;
+    private final ConversationStore store;
     private final Map<Provider, AnthropicClient> clients = new EnumMap<>(Provider.class);
+    private final Map<String, Conversation> conversations = new LinkedHashMap<>();  // guarded by this
+    private Conversation current;                                                    // guarded by this
     private final ModelAgent agent;
     private final ModelAgent optimizer;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
@@ -61,33 +71,45 @@ public final class AgentSystem implements AgentControl {
     private volatile boolean optimizerEnabled = true;
     private volatile boolean stopRequested;
 
-    private AgentSystem(Provider initial, KeySource keys, String originOverride) throws IOException {
+    private AgentSystem(Provider initial, KeySource keys, String originOverride, Path dataFolder) throws IOException {
         this.keys = keys;
         this.originOverride = originOverride;
+        this.store = new ConversationStore(dataFolder);
         agent = new ModelAgent(Role.AGENT, AGENT_PROMPT, new Tools(Path.of("")), true, 10, 16_000);
         optimizer = new ModelAgent(Role.OPTIMIZER, OPTIMIZER_PROMPT, null, false, 1, 16_000);
         AnthropicClient client = clientFor(initial);
         for (Role role : Role.values()) {
             agentFor(role).use(initial, client, initial.defaultModel(), initial.defaultEffort(role));
         }
+        for (Conversation saved : store.loadAll()) {
+            conversations.put(saved.id, saved);
+        }
+        startConversation();  // every start begins with a new, empty conversation
     }
 
     /**
-     * Both agents start on {@code initial}; each can be moved later.
+     * Both agents start on {@code initial}; each can be moved later. Conversations are saved in
+     * ~/.local/share/agent-fun/conversations (or $AGENT_FUN_DATA_DIR).
      *
      * @throws IOException when that provider's key file is missing or unsafe (the message says how to fix it)
      */
     public static AgentControl create(Provider initial) throws IOException {
-        return new AgentSystem(initial, ApiKeyFile::read, null);
+        return new AgentSystem(initial, ApiKeyFile::read, null, ConversationStore.defaultFolder());
     }
 
     /**
      * For tests and previews: every provider is reached at {@code origin} (each keeping its own
-     * path, e.g. /anthropic for Kimi) with the fake key "fake-key-&lt;provider&gt;".
+     * path, e.g. /anthropic for Kimi) with the fake key "fake-key-&lt;provider&gt;". Conversations
+     * are kept in memory only.
      */
     public static AgentControl createWithServer(Provider initial, String origin) {
+        return createWithServer(initial, origin, null);
+    }
+
+    /** Like {@link #createWithServer(Provider, String)}, saving conversations in {@code dataFolder}. */
+    public static AgentControl createWithServer(Provider initial, String origin, Path dataFolder) {
         try {
-            return new AgentSystem(initial, provider -> "fake-key-" + provider.name().toLowerCase(), origin);
+            return new AgentSystem(initial, provider -> "fake-key-" + provider.name().toLowerCase(), origin, dataFolder);
         } catch (IOException e) {
             throw new IllegalStateException(e);  // fake keys never fail
         }
@@ -111,6 +133,8 @@ public final class AgentSystem implements AgentControl {
         return client;
     }
 
+    // ---- Running tasks --------------------------------------------------------------------
+
     @Override
     public CompletableFuture<Void> submit(String task) {
         if (task == null || task.isBlank()) {
@@ -127,10 +151,34 @@ public final class AgentSystem implements AgentControl {
     }
 
     private void runPipeline(String task) {
-        ModelAgent.Result result = agent.runTask(task);
-        if (optimizerEnabled && !stopRequested && result.done() && !result.finalText().isBlank()) {
-            optimizer.runTask("<task>\n" + task + "\n</task>\n\n<response>\n" + result.finalText() + "\n</response>");
+        Conversation conversation;
+        synchronized (this) {
+            conversation = current;
+            conversation.titleFrom(task);
+            conversation.transcript.add(new ChatEntry(ChatEntry.Speaker.YOU, task, "", Instant.now()));
         }
+        ModelAgent.Result result = agent.runTask(task);
+        record(conversation, ChatEntry.Speaker.AGENT, result);
+        if (optimizerEnabled && !stopRequested && result.done() && !result.finalText().isBlank()) {
+            ModelAgent.Result rewrite = optimizer.runTask(
+                    "<task>\n" + task + "\n</task>\n\n<response>\n" + result.finalText() + "\n</response>");
+            record(conversation, ChatEntry.Speaker.OPTIMIZER, rewrite);
+        }
+        synchronized (this) {
+            conversation.provider = agent.provider();
+            conversation.model = agent.model();
+            conversation.updated = Instant.now();
+            try {
+                store.save(conversation);
+            } catch (IOException | RuntimeException e) {
+                agent.listeners().onError("Couldn't save the conversation: " + e.getMessage());
+            }
+        }
+    }
+
+    private synchronized void record(Conversation conversation, ChatEntry.Speaker speaker, ModelAgent.Result result) {
+        String text = !result.finalText().isBlank() ? result.finalText() : result.error();
+        conversation.transcript.add(new ChatEntry(speaker, text, result.outcome(), Instant.now()));
     }
 
     @Override
@@ -145,13 +193,148 @@ public final class AgentSystem implements AgentControl {
         return running.get();
     }
 
+    // ---- Conversations ----------------------------------------------------------------------
+
     @Override
-    public void newConversation() {
+    public synchronized String newConversation() {
+        requireIdle();
+        startConversation();
+        return current.id;
+    }
+
+    /** Opens a new conversation on the Agent's current provider; an empty current one is reused. */
+    private synchronized void startConversation() {
+        if (current != null && current.isEmpty()) {
+            current.provider = agent.provider();
+            current.model = agent.model();
+            current.updated = Instant.now();
+        } else {
+            Instant now = Instant.now();
+            Conversation fresh = new Conversation(ConversationStore.newId(), Conversation.DEFAULT_TITLE,
+                    agent.provider(), agent.model(), now, now);
+            conversations.put(fresh.id, fresh);
+            switchTo(fresh);
+        }
+        announce();
+    }
+
+    @Override
+    public synchronized List<ConversationInfo> conversations() {
+        return conversations.values().stream()
+                .map(Conversation::info)
+                .sorted(Comparator.comparing(ConversationInfo::updated).reversed())
+                .toList();
+    }
+
+    @Override
+    public synchronized ConversationInfo currentConversation() {
+        return current.info();
+    }
+
+    @Override
+    public synchronized List<ChatEntry> transcript() {
+        return List.copyOf(current.transcript);
+    }
+
+    @Override
+    public synchronized void openConversation(String id) {
+        requireIdle();
+        Conversation target = find(id);
+        if (target == current) {
+            return;
+        }
+        if (target.provider != agent.provider()) {
+            AnthropicClient client;
+            try {
+                client = clientFor(target.provider);
+            } catch (IOException e) {
+                throw new IllegalArgumentException(e.getMessage(), e);
+            }
+            agent.use(target.provider, client, target.model, target.provider.defaultEffort(Role.AGENT));
+        } else {
+            agent.setModel(target.model);
+        }
+        switchTo(target);
+        announce();
+    }
+
+    @Override
+    public synchronized void renameConversation(String id, String title) {
+        requireIdle();
+        Objects.requireNonNull(title);
+        if (title.isBlank()) {
+            throw new IllegalArgumentException("The title is empty.");
+        }
+        Conversation target = find(id);
+        target.title = title.strip();
+        if (!target.isEmpty()) {
+            try {
+                store.save(target);
+            } catch (IOException e) {
+                throw new IllegalStateException("Couldn't save the new title: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void deleteConversation(String id) {
+        requireIdle();
+        Conversation target = find(id);
+        try {
+            store.delete(id);
+        } catch (IOException e) {
+            throw new IllegalStateException("Couldn't delete the conversation file: " + e.getMessage(), e);
+        }
+        conversations.remove(id);
+        if (target != current) {
+            return;
+        }
+        current = null;
+        Conversation next = conversations.values().stream()
+                .max(Comparator.comparing((Conversation c) -> c.updated))
+                .orElse(null);
+        if (next != null) {
+            try {
+                openConversation(next.id);
+                return;
+            } catch (IllegalArgumentException e) {
+                // its provider's key is missing: start fresh instead
+            }
+        }
+        startConversation();
+    }
+
+    /** Makes {@code target} current; drops the previous one if nothing was ever said in it. */
+    private void switchTo(Conversation target) {
+        if (current != null && current.isEmpty() && current != target) {
+            conversations.remove(current.id);
+        }
+        current = target;
+        agent.useHistory(target.history);
+    }
+
+    /** Tells the Agent's listeners, on the worker thread like every other listener call. */
+    private void announce() {
+        String id = current.id;
+        String title = current.title;
+        worker.execute(() -> agent.listeners().onConversationOpened(id, title));
+    }
+
+    private Conversation find(String id) {
+        Conversation conversation = conversations.get(id);
+        if (conversation == null) {
+            throw new IllegalArgumentException("No conversation with id " + id);
+        }
+        return conversation;
+    }
+
+    private void requireIdle() {
         if (running.get()) {
             throw new IllegalStateException("Stop the running task first.");
         }
-        worker.execute(agent::clearHistory);
     }
+
+    // ---- Settings ---------------------------------------------------------------------------
 
     @Override
     public void addListener(Role role, AgentListener listener) {
@@ -164,11 +347,9 @@ public final class AgentSystem implements AgentControl {
     }
 
     @Override
-    public void setProvider(Role role, Provider provider) {
+    public synchronized void setProvider(Role role, Provider provider) {
         Objects.requireNonNull(provider);
-        if (running.get()) {
-            throw new IllegalStateException("Stop the running task first.");
-        }
+        requireIdle();
         ModelAgent target = agentFor(role);
         if (target.provider() == provider) {
             return;
@@ -181,7 +362,7 @@ public final class AgentSystem implements AgentControl {
         }
         target.use(provider, client, provider.defaultModel(), provider.defaultEffort(role));
         if (role == Role.AGENT) {
-            worker.execute(agent::clearHistory);  // a conversation can't move between providers
+            startConversation();  // a conversation can't move between providers
         }
     }
 

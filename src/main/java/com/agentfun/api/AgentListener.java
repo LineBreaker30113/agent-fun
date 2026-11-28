@@ -95,6 +95,9 @@ public interface AgentListener {
     /** Something failed: network, an HTTP error, a bad key, ... The task then ends with "error". */
     void onError(String message);
 
-    /** The agent's conversation history was cleared ("New chat"). */
-    void onConversationCleared();
+    /**
+     * The Agent now continues another conversation: a new one, one you opened, or a new one
+     * because its provider changed.
+     */
+    void onConversationOpened(String conversationId, String title);
 }

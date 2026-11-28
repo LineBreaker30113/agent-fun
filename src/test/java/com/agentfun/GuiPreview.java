@@ -44,12 +44,13 @@ public final class GuiPreview {
             return;  // the window stays open until you close it
         }
 
+        // Two conversations: an earlier one, and a current one with a follow-up question.
         Thread.sleep(500);
-        SwingUtilities.invokeAndWait(() -> window[0].submit("What time is it and what files are here?"));
+        send(window[0], control, "Which files are in this project?");
+        SwingUtilities.invokeAndWait(control::newConversation);
         Thread.sleep(300);
-        while (control.isRunning()) {
-            Thread.sleep(100);
-        }
+        send(window[0], control, "What time is it and what files are here?");
+        send(window[0], control, "Thanks! Can you check both again?");
         Thread.sleep(800);
         File file = new File(args[1]);
         SwingUtilities.invokeAndWait(() -> {
@@ -66,5 +67,15 @@ public final class GuiPreview {
         });
         System.out.println("Saved " + file.getAbsolutePath());
         System.exit(0);
+    }
+
+    /** Types a message into the window, sends it, and waits until both agents are done. */
+    private static void send(AgentWindow window, AgentControl control, String message) throws Exception {
+        SwingUtilities.invokeAndWait(() -> window.submit(message));
+        Thread.sleep(300);
+        while (control.isRunning()) {
+            Thread.sleep(100);
+        }
+        Thread.sleep(300);
     }
 }

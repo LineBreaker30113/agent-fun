@@ -5,9 +5,13 @@ Two agents with a Swing window, built on the official [Anthropic Java SDK](https
 - **Agent** does the task. It runs its own tool loop with three tools: `calculate`, `get_current_time` and `list_directory_files`, which can't leave the project folder.
 - **Conversation Optimizer** rewrites the agent's final answer in fewer, clearer words.
 
-![The Agent Fun window: provider and effort settings for both agents, a filterable event log with the selected event below it, and the agent's answer next to the optimized one](docs/screenshot.png)
+You hold conversations with them: each one is saved, and you can continue any of them later.
 
-*One task as the window shows it (here against the built-in fake server): thinking, two tool calls and their results, the agent's long answer on the right, and the Conversation Optimizer's short version below it.*
+![The Agent Fun window: conversations on the left, a filterable event log in the middle, and the chat on the right, where each answer is followed by its optimized version](docs/screenshot.png)
+
+*A conversation with a follow-up question (here against the built-in fake server). Left: saved conversations. Middle: every event (thinking, tool calls, results). Right: the chat, where each long answer is followed by the Conversation Optimizer's short version.*
+
+New to the code? [docs/GUIDE.md](docs/GUIDE.md) explains every file, how a message travels through them, and what to touch for common changes.
 
 ## Providers
 
@@ -21,7 +25,7 @@ Each agent can use its own provider; pick it in the window. All three accept the
 
 Default effort: the Agent runs at `medium` on Anthropic and `high` on Kimi; the Optimizer runs at `max` on both.
 
-The app starts on Kimi if its key file exists, otherwise on Local. Use `--provider=anthropic|kimi|local` to choose. Switching the Agent's provider starts a new chat, because a conversation can't move between providers.
+The app starts on Kimi if its key file exists, otherwise on Local. Use `--provider=anthropic|kimi|local` to choose. Switching the Agent's provider starts a new conversation, because a conversation can't move between providers; opening a saved conversation moves the Agent back to the provider it was held on.
 
 ## API keys
 
@@ -49,18 +53,19 @@ mvn compile exec:java -Dexec.args=--provider=local       # start on the free loc
 ```bash
 # the real window, connected to the fake server
 mvn -q test-compile exec:java -Dexec.classpathScope=test -Dexec.mainClass=com.agentfun.GuiPreview
-# checks of the whole flow: tools, optimizer, approvals, Stop, New chat, and what each provider is sent
+# checks of the whole flow: tools, optimizer, approvals, Stop, conversations, and what each provider is sent
 mvn -q test-compile exec:java -Dexec.classpathScope=test -Dexec.mainClass=com.agentfun.FakeApiCheck
 ```
 
 ## The window
 
-- **Show** has one checkbox per kind of data, so you pick what the event table lists. Hiding a kind loses nothing: tick it again and its earlier events come back. Hover over a checkbox to see which hook it belongs to.
-- Click an event to see it in full below the table.
-- On the right are the agent's answer and the optimized answer.
+- **Conversations (left):** New starts one, click one to continue it, Rename and Delete do what they say. The agent remembers the whole conversation, so you can ask follow-up questions.
+- **Chat (right):** your messages, the Agent's answers, and each answer's optimized version. Enter sends, Shift+Enter starts a new line. **Stop** cancels the request in flight immediately.
+- **Event log (middle):** every kind of data the agents produce. **Show** has one checkbox per kind; hiding a kind loses nothing, so tick it again and its earlier events come back. Hover over a checkbox to see which hook it belongs to. Click an event to see it in full.
 - **Ask before running tools** shows each tool call and asks yes/no before it runs.
-- **Stop** cancels the request in flight immediately. **New chat** forgets the conversation.
 - The status bar adds up the tokens for each agent.
+
+Conversations are saved in `~/.local/share/agent-fun/conversations/` (one JSON file each, readable only by you; set `AGENT_FUN_DATA_DIR` to use another folder). The console has the same: `/new`, `/list`, `/open N`.
 
 ## Code layout: the barrier
 
@@ -69,19 +74,22 @@ com.agentfun
 ├── AgentApp        starts everything (the only class that sees both sides)
 ├── AgentHooks      YOUR empty functions: one per kind of data, called for both agents
 ├── api/            the barrier: only plain Java types cross it
-│   ├── AgentControl    control: submit, stop, new chat, model, effort, tool approval
+│   ├── AgentControl    control: send, stop, conversations, provider, model, effort, tool approval
 │   ├── AgentListener   data: 19 methods, one per kind of data an agent produces
-│   └── Role, Effort, Provider, ToolApprover
+│   └── ChatEntry, ConversationInfo, Provider, Role, Effort, ToolApprover
 ├── core/           how the agents work (the only package that uses the SDK)
-│   ├── AgentSystem     runs the Agent, then the Optimizer, on one background thread
+│   ├── AgentSystem     runs the Agent, then the Optimizer, on one background thread; owns conversations
 │   ├── ModelAgent      one agent's loop; turns every SDK object into listener calls
+│   ├── Conversation, ConversationStore   one conversation; saving and loading them
 │   ├── ProviderSetup   each provider's address and which request fields it accepts
 │   ├── Tools           tool definitions and their Java code
 │   └── ApiKeyFile      reads and checks the key files
 └── ui/             how you reach them
-    ├── AgentWindow     the Swing window
+    ├── AgentWindow     the Swing window, built from ChatView, ConversationList and the event log
     └── ConsoleUi       the terminal version, built on the same api/
 ```
+
+The full map of every file is in [docs/GUIDE.md](docs/GUIDE.md).
 
 **Hooks:** fill in the methods of `AgentHooks`. `onRequestJson` and `onResponseJson` carry the complete request and response, so every field the API sends is available even if it has no method of its own. The methods run on the agent's background thread; wrap Swing code in `SwingUtilities.invokeLater`. A hook that throws is reported on stderr and the agent carries on.
 

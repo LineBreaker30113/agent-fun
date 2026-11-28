@@ -58,7 +58,8 @@ final class ModelAgent {
     private static final Set<String> FALLBACK_MODELS = Set.of(
             "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5");
 
-    record Result(String outcome, String finalText) {
+    /** @param error what went wrong when the outcome is "error", otherwise empty */
+    record Result(String outcome, String finalText, String error) {
         boolean done() {
             return "done".equals(outcome);
         }
@@ -68,7 +69,8 @@ final class ModelAgent {
     private final Tools tools;            // null: this agent has no tools
     private final boolean keepsHistory;   // false: every task starts from an empty conversation
     private final ListenerFanOut out;
-    private final List<MessageParam> history = new ArrayList<>();  // touched only on the worker thread
+    /** The conversation being continued. Swapped only while idle; changed only on the worker thread. */
+    private volatile List<MessageParam> history = new ArrayList<>();
 
     private volatile Provider provider;
     private volatile ProviderSetup setup;
@@ -149,14 +151,14 @@ final class ModelAgent {
         }
     }
 
-    /** Worker thread only. */
-    void clearHistory() {
-        history.clear();
-        out.onConversationCleared();
+    /** Continues this list of messages from now on (a conversation's history). Only while idle. */
+    void useHistory(List<MessageParam> history) {
+        this.history = history;
     }
 
     /** Runs one task to its end. Worker thread only. */
     Result runTask(String task) {
+        List<MessageParam> history = this.history;
         if (!keepsHistory) {
             history.clear();
         }
@@ -165,6 +167,7 @@ final class ModelAgent {
 
         String outcome;
         String finalText = "";
+        String error = "";
         int step = 0;
         while (true) {
             if (stopRequested) {
@@ -178,7 +181,7 @@ final class ModelAgent {
             step++;
             out.onStepStarted(step);
 
-            MessageCreateParams request = buildRequest();
+            MessageCreateParams request = buildRequest(history);
             out.onRequestJson(Json.pretty(request._body()));
 
             Message message;
@@ -188,7 +191,8 @@ final class ModelAgent {
                 outcome = "stopped";
                 break;
             } catch (Exception e) {
-                out.onError(describe(e));
+                error = describe(e);
+                out.onError(error);
                 outcome = "error";
                 break;
             }
@@ -201,7 +205,7 @@ final class ModelAgent {
             String stopReason = message.stopReason().map(StopReason::asString).orElse("");
 
             if ("tool_use".equals(stopReason) && !toolCalls.isEmpty()) {
-                answerToolCalls(toolCalls, null);
+                answerToolCalls(history, toolCalls, null);
                 continue;
             }
             if ("pause_turn".equals(stopReason)) {
@@ -209,7 +213,7 @@ final class ModelAgent {
             }
             if (!toolCalls.isEmpty()) {
                 // Every tool call needs a result, or the next request in this conversation is rejected.
-                answerToolCalls(toolCalls, "Not run: the response ended (" + stopReason + ") before the tool could run.");
+                answerToolCalls(history, toolCalls, "Not run: the response ended (" + stopReason + ") before the tool could run.");
             }
             finalText = message.content().stream()
                     .flatMap(block -> block.text().stream())
@@ -222,10 +226,10 @@ final class ModelAgent {
             break;
         }
         out.onTaskFinished(outcome, finalText);
-        return new Result(outcome, finalText);
+        return new Result(outcome, finalText, error);
     }
 
-    private MessageCreateParams buildRequest() {
+    private MessageCreateParams buildRequest(List<MessageParam> history) {
         Provider provider = this.provider;
         ProviderSetup setup = this.setup;
         String model = this.model;
@@ -323,7 +327,7 @@ final class ModelAgent {
      * Sends one result for every tool call, all in one message. With {@code notRunReason} null
      * the tools run (after approval); otherwise none runs and the model gets that reason.
      */
-    private void answerToolCalls(List<ToolUseBlock> calls, String notRunReason) {
+    private void answerToolCalls(List<MessageParam> history, List<ToolUseBlock> calls, String notRunReason) {
         boolean errorFlag = setup.sendsToolErrorFlag();
         List<ContentBlockParam> results = new ArrayList<>();
         for (ToolUseBlock call : calls) {

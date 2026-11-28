@@ -42,6 +42,7 @@ final class GuiListener implements AgentListener {
     public void onTaskStarted(String task) {
         step = 0;
         add(EventKind.TASK, task, task);
+        SwingUtilities.invokeLater(() -> window.taskStarted(role, task));
     }
 
     @Override
@@ -132,17 +133,19 @@ final class GuiListener implements AgentListener {
     public void onTaskFinished(String outcome, String finalText) {
         add(EventKind.FINISHED, finalText.isBlank() ? outcome : outcome + ":  " + finalText,
                 "Outcome: " + outcome + "\n\n" + finalText);
-        SwingUtilities.invokeLater(() -> window.showAnswer(role, outcome, finalText));
+        SwingUtilities.invokeLater(() -> window.taskFinished(role, outcome, finalText));
     }
 
     @Override
     public void onError(String message) {
         add(EventKind.ERROR, message, message);
+        SwingUtilities.invokeLater(() -> window.taskError(role, message));
     }
 
     @Override
-    public void onConversationCleared() {
+    public void onConversationOpened(String conversationId, String title) {
         step = 0;
-        add(EventKind.CLEARED, "Conversation cleared; the next task starts fresh", "");
+        add(EventKind.CONVERSATION, "Now in: " + title, "Conversation: " + title + "\nId: " + conversationId);
+        SwingUtilities.invokeLater(window::conversationOpened);
     }
 }

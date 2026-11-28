@@ -2,12 +2,17 @@ package com.agentfun;
 
 import com.agentfun.api.AgentControl;
 import com.agentfun.api.AgentListener;
+import com.agentfun.api.ChatEntry;
+import com.agentfun.api.ConversationInfo;
 import com.agentfun.api.Effort;
 import com.agentfun.api.Provider;
 import com.agentfun.api.Role;
 import com.agentfun.core.AgentSystem;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -15,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * Runs both agents against {@link FakeAnthropicServer} and checks what they send and report.
@@ -100,13 +106,13 @@ public final class FakeApiCheck {
             check("conversation kept the first task", afterDenial.path("messages").size() > 4);
             check("every tool call in the conversation has a result", toolCallsAnswered(afterDenial));
 
-            System.out.println("3. New chat");
+            System.out.println("3. New conversation");
             control.setToolApprover(null);
             control.newConversation();
             before = server.requests().size();
             control.submit("Fresh start.").get(30, TimeUnit.SECONDS);
-            check("listeners heard about the new chat", agent.has("onConversationCleared"));
-            check("first request after New chat has only the new task",
+            check("listeners heard about the new conversation", agent.has("onConversationOpened"));
+            check("first request in the new conversation has only the new message",
                     server.requests().get(before).path("messages").size() == 1);
 
             System.out.println("4. Stop while a request is in flight");
@@ -149,7 +155,7 @@ public final class FakeApiCheck {
             server.setDelayMillis(0);
 
             System.out.println("6. Kimi: both agents on Kimi");
-            long clearedBefore = agent.count("onConversationCleared");
+            long openedBefore = agent.count("onConversationOpened");
             control.setProvider(Role.AGENT, Provider.KIMI);
             control.setProvider(Role.OPTIMIZER, Provider.KIMI);
             control.setOptimizerEnabled(true);
@@ -165,7 +171,7 @@ public final class FakeApiCheck {
             check("effort medium refused on Kimi (it offers low, high, max)", mediumRefused);
             before = server.received().size();
             control.submit("What time is it and what files are here?").get(30, TimeUnit.SECONDS);
-            check("switching the Agent's provider started a new chat", agent.count("onConversationCleared") > clearedBefore);
+            check("switching the Agent's provider started a new conversation", agent.count("onConversationOpened") > openedBefore);
             FakeAnthropicServer.Received kimi1 = server.received().get(before);
             FakeAnthropicServer.Received kimi2 = server.received().get(before + 1);
             FakeAnthropicServer.Received kimiOpt = server.received().get(before + 2);
@@ -201,9 +207,108 @@ public final class FakeApiCheck {
                             && !local2.body().toString().contains("is_error"));
             control.setToolApprover(null);
             control.close();
+
+            checkConversations(server);
         }
         System.out.println(failures == 0 ? "\nALL CHECKS PASSED" : "\n" + failures + " CHECK(S) FAILED");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** Saves conversations in target/check-conversations, restarts, and checks they all come back. */
+    private static void checkConversations(FakeAnthropicServer server) throws Exception {
+        System.out.println("8. Conversations: saved, continued, renamed, reloaded after a restart, deleted");
+        Path folder = Path.of("target", "check-conversations");
+        if (Files.isDirectory(folder)) {  // left over from an earlier run (build output)
+            try (Stream<Path> old = Files.list(folder)) {
+                for (Path file : old.toList()) {
+                    Files.delete(file);
+                }
+            }
+            Files.delete(folder);
+        }
+
+        AgentControl saving = AgentSystem.createWithServer(Provider.ANTHROPIC, server.baseUrl(), folder);
+        saving.submit("What time is it and what files are here?").get(30, TimeUnit.SECONDS);
+        ConversationInfo first = saving.currentConversation();
+        check("titled after the first message", first.title().equals("What time is it and what files are here?"));
+        check("one message counted", first.turns() == 1);
+        List<ChatEntry> chat = saving.transcript();
+        check("chat holds your message, the answer and the rewrite", chat.size() == 3
+                && chat.get(0).speaker() == ChatEntry.Speaker.YOU
+                && chat.get(1).speaker() == ChatEntry.Speaker.AGENT
+                && chat.get(2).speaker() == ChatEntry.Speaker.OPTIMIZER
+                && chat.get(2).text().startsWith("It's 15:30"));
+        Path firstFile = folder.resolve(first.id() + ".json");
+        check("saved as " + firstFile.getFileName(), Files.isRegularFile(firstFile));
+        check("file readable only by you (600)",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(firstFile)).equals("rw-------"));
+        check("folder readable only by you (700)",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(folder)).equals("rwx------"));
+
+        String secondId = saving.newConversation();
+        check("a new conversation starts empty", saving.transcript().isEmpty() && !secondId.equals(first.id()));
+        saving.submit("Second conversation: what time is it?").get(30, TimeUnit.SECONDS);
+        check("two conversations listed", saving.conversations().size() == 2);
+
+        saving.openConversation(first.id());
+        check("opening shows the first conversation's chat", saving.transcript().size() == 3);
+        int before = server.received().size();
+        saving.submit("Thanks, and again please.").get(30, TimeUnit.SECONDS);
+        JsonNode followUp = server.received().get(before).body();
+        check("the follow-up continues the first conversation (5 messages sent)", followUp.path("messages").size() == 5);
+        check("...with nothing from the second", !followUp.toString().contains("Second conversation"));
+        saving.renameConversation(first.id(), "Time and files");
+        saving.close();
+
+        System.out.println("   (restarting with the same folder)");
+        AgentControl reloaded = AgentSystem.createWithServer(Provider.ANTHROPIC, server.baseUrl(), folder);
+        List<ConversationInfo> listed = reloaded.conversations();
+        check("after the restart both are back, plus a new empty one", listed.size() == 3);
+        ConversationInfo renamed = listed.stream().filter(c -> c.title().equals("Time and files")).findFirst().orElse(null);
+        check("the new title was saved, with 2 messages", renamed != null && renamed.turns() == 2);
+        if (renamed == null) {
+            reloaded.close();
+            return;
+        }
+        reloaded.openConversation(renamed.id());
+        check("its chat came back (2 turns = 6 entries)", reloaded.transcript().size() == 6);
+        before = server.received().size();
+        reloaded.submit("One more time after the restart.").get(30, TimeUnit.SECONDS);
+        JsonNode restored = server.received().get(before).body();
+        check("the whole model history was restored and sent (9 messages)", restored.path("messages").size() == 9);
+        check("restored thinking blocks keep their signature", restored.toString().contains("fake-signature"));
+        check("restored tool calls all have results", toolCallsAnswered(restored));
+
+        String second = listed.stream().filter(c -> c.title().startsWith("Second")).findFirst().orElseThrow().id();
+        reloaded.deleteConversation(second);
+        check("delete removes the file", !Files.exists(folder.resolve(second + ".json")));
+        check("...and the list entry", reloaded.conversations().stream().noneMatch(c -> c.id().equals(second)));
+        try (Stream<Path> files = Files.list(folder)) {
+            check("empty conversations aren't saved (1 file left)", files.filter(f -> f.toString().endsWith(".json")).count() == 1);
+        }
+
+        reloaded.setProvider(Role.AGENT, Provider.KIMI);
+        check("switching provider starts a new conversation on Kimi",
+                reloaded.transcript().isEmpty() && reloaded.currentConversation().provider() == Provider.KIMI);
+        reloaded.submit("A Kimi conversation.").get(30, TimeUnit.SECONDS);
+        reloaded.openConversation(renamed.id());
+        check("opening an Anthropic conversation moves the Agent back to Anthropic",
+                reloaded.provider(Role.AGENT) == Provider.ANTHROPIC);
+        boolean refused;
+        CompletableFuture<Void> busy;
+        server.setDelayMillis(1_000);
+        busy = reloaded.submit("Keep busy.");
+        try {
+            reloaded.newConversation();
+            refused = false;
+        } catch (IllegalStateException e) {
+            refused = true;
+        }
+        check("conversations can't change while a task runs", refused);
+        reloaded.stop();
+        busy.get(3, TimeUnit.SECONDS);
+        server.setDelayMillis(0);
+        reloaded.close();
     }
 
     /** Only fake keys pass through here, but keep the habit of not printing whole credentials. */
@@ -298,6 +403,6 @@ public final class FakeApiCheck {
         @Override public void onStopReason(String reason, String details) { note("onStopReason", reason, details); }
         @Override public void onTaskFinished(String outcome, String text) { note("onTaskFinished", outcome, text); }
         @Override public void onError(String message) { note("onError", message); }
-        @Override public void onConversationCleared() { note("onConversationCleared"); }
+        @Override public void onConversationOpened(String id, String title) { note("onConversationOpened", id, title); }
     }
 }

@@ -1,5 +1,6 @@
 package com.agentfun.api;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -22,12 +23,37 @@ public interface AgentControl extends AutoCloseable {
 
     boolean isRunning();
 
+    // ---- Conversations. All of these throw IllegalStateException while a task runs. ----
+
     /**
-     * Forgets the agent's conversation so the next task starts fresh.
-     *
-     * @throws IllegalStateException when a task is running
+     * Starts a new, empty conversation for the Agent on its current provider and returns its
+     * id. Earlier conversations stay in the list. A conversation is saved once it has a message.
      */
-    void newConversation();
+    String newConversation();
+
+    /** All conversations, most recently used first. */
+    List<ConversationInfo> conversations();
+
+    ConversationInfo currentConversation();
+
+    /** The current conversation as a chat: your messages and both agents' answers. */
+    List<ChatEntry> transcript();
+
+    /**
+     * Continues an earlier conversation. The Agent moves to the provider and model the
+     * conversation was held on.
+     *
+     * @throws IllegalArgumentException when that provider's key file is missing or unsafe
+     */
+    void openConversation(String id);
+
+    void renameConversation(String id, String title);
+
+    /**
+     * Deletes a conversation and its saved file. If it is the current one, the most recent
+     * other conversation opens, or a new one starts.
+     */
+    void deleteConversation(String id);
 
     /** Registers a receiver for all data of one agent. */
     void addListener(Role role, AgentListener listener);
@@ -36,8 +62,8 @@ public interface AgentControl extends AutoCloseable {
 
     /**
      * Moves one agent to another provider and resets its model and effort to that provider's
-     * defaults. Moving the Agent also starts a new chat, because a conversation can't be
-     * carried from one provider to another.
+     * defaults. Moving the Agent also starts a new conversation (unless the current one is
+     * still empty), because a conversation can't be carried from one provider to another.
      *
      * @throws IllegalStateException    when a task is running
      * @throws IllegalArgumentException when the provider's key file is missing or unsafe;

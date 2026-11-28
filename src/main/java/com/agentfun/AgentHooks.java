@@ -113,7 +113,7 @@ public class AgentHooks implements AgentListener {
         // stopReason: end_turn, tool_use, max_tokens, refusal, ... details: explains a refusal.
     }
 
-    // ---- End of a task, errors, new chat --------------------------------------------------
+    // ---- End of a task, errors, conversations ----------------------------------------------
 
     @Override
     public void onTaskFinished(String outcome, String finalText) {
@@ -127,7 +127,8 @@ public class AgentHooks implements AgentListener {
     }
 
     @Override
-    public void onConversationCleared() {
-        // The conversation history was cleared ("New chat").
+    public void onConversationOpened(String conversationId, String title) {
+        // The Agent switched conversation: a new one, one you opened, or a new one after a provider change.
+        // conversationId: e.g. "2026-11-28_031502-4f2a" (also the saved file's name). Only Role.AGENT gets this.
     }
 }

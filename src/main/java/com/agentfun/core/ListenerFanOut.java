@@ -129,7 +129,7 @@ final class ListenerFanOut implements AgentListener {
     }
 
     @Override
-    public void onConversationCleared() {
-        each("onConversationCleared", AgentListener::onConversationCleared);
+    public void onConversationOpened(String conversationId, String title) {
+        each("onConversationOpened", l -> l.onConversationOpened(conversationId, title));
     }
 }
