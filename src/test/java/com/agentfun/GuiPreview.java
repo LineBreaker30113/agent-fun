@@ -12,6 +12,7 @@ import javax.swing.JEditorPane;
 import javax.swing.JFrame;
 import javax.swing.JList;
 import javax.swing.JTabbedPane;
+import javax.swing.JToggleButton;
 import javax.swing.RootPaneContainer;
 import javax.swing.SwingUtilities;
 import javax.swing.event.HyperlinkEvent;
@@ -83,11 +84,13 @@ public final class GuiPreview {
         SwingUtilities.invokeAndWait(() -> window[0].submit("And one more time, please."));
         Thread.sleep(3300);
         save(frame, new File(args[1] + "-user-working.png"));
+        SwingUtilities.invokeAndWait(() -> printLastSteps((Container) pages.getComponentAt(0), "While working", 4));
         while (control.isRunning()) {
             Thread.sleep(100);
         }
         server.setDelayMillis(0);
         Thread.sleep(500);
+        SwingUtilities.invokeAndWait(() -> printLastSteps((Container) pages.getComponentAt(0), "When done", 4));
 
         // A step's tooltip, then a click on it, which opens its own window.
         SwingUtilities.invokeAndWait(() -> hoverAndClickFirstStep((Container) pages.getComponentAt(0)));
@@ -109,6 +112,17 @@ public final class GuiPreview {
         });
         Thread.sleep(800);
         save(frame, new File(args[1] + "-agent.png"));
+
+        // The header's User view button: the checkboxes switch to what counts as a step on the User page.
+        SwingUtilities.invokeAndWait(() -> {
+            for (JToggleButton button : find((Container) pages.getComponentAt(1), JToggleButton.class)) {
+                if (button.getText().equals("User view")) {
+                    button.doClick();
+                }
+            }
+        });
+        Thread.sleep(400);
+        save(frame, new File(args[1] + "-agent-user-view.png"));
 
         // A restart: a new window on the same saved chats. Opening the earlier chat must bring its steps back.
         String chatId = control.currentConversation().id();
@@ -153,6 +167,24 @@ public final class GuiPreview {
             Thread.sleep(100);
         }
         Thread.sleep(300);
+    }
+
+    /** Prints the headings of the Steps column's last few steps ("In progress: …" for those not finished). */
+    private static void printLastSteps(Container userPage, String when, int count) {
+        for (JList<?> list : find(userPage, JList.class)) {
+            List<String> headings = new ArrayList<>();
+            for (int i = 0; i < list.getModel().getSize(); i++) {
+                Rectangle cell = list.getCellBounds(i, i);
+                MouseEvent at = new MouseEvent(list, MouseEvent.MOUSE_MOVED, 0, 0, cell.x + 20, cell.y + cell.height / 2, 0, false);
+                String tip = list.getToolTipText(at);
+                if (tip != null && tip.contains("Click to open")) {
+                    headings.add(tip.substring(0, tip.indexOf("</b>")).replaceAll("<[^>]+>", ""));
+                }
+            }
+            if (!headings.isEmpty()) {
+                System.out.println(when + ", the last steps: " + headings.subList(Math.max(0, headings.size() - count), headings.size()));
+            }
+        }
     }
 
     /** Finds the Steps list (the list whose items have step tooltips), prints a tooltip, clicks the step. */

@@ -43,6 +43,7 @@ final class GuiListener implements AgentListener {
     private static final String DENIED = "⊘";
     private static final String ASKED = "→";
     private static final String NOTED = "•";
+    private static final String TASK_KEY = "task";  // links a task's start to its finish
 
     private final Role role;
     private final Target target;
@@ -98,14 +99,19 @@ final class GuiListener implements AgentListener {
 
     /** One event: its header summary, full content, and its line in the Steps column. */
     private void add(EventKind kind, String summary, String detail, String stepSymbol, String stepLabel) {
-        add(kind, summary, detail, null, "", stepSymbol, stepLabel);
+        add(kind, summary, detail, null, "", stepSymbol, stepLabel, "");
+    }
+
+    /** @param pairKey links an event that starts something to the one that finishes it (see {@link EventLog.Row}) */
+    private void add(EventKind kind, String summary, String detail, String stepSymbol, String stepLabel, String pairKey) {
+        add(kind, summary, detail, null, "", stepSymbol, stepLabel, pairKey);
     }
 
     private void add(EventKind kind, String summary, String detail, String bubble, String outcome,
-                     String stepSymbol, String stepLabel) {
+                     String stepSymbol, String stepLabel, String pairKey) {
         LocalTime time = replayTime != null ? replayTime : LocalTime.now();
         EventLog.Row row = new EventLog.Row(0, time, role, step, kind, oneLine(summary), detail,
-                bubble, outcome, stepSymbol, stepLabel, null);
+                bubble, outcome, stepSymbol, stepLabel, pairKey, null);
         later(() -> target.addEvent(row));
     }
 
@@ -139,14 +145,14 @@ final class GuiListener implements AgentListener {
         denied.clear();
         later(() -> target.taskStarted(role, task));
         add(EventKind.TASK, task, task, role == Role.AGENT ? task : null, "",
-                NOTED, role == Role.AGENT ? "Message received" : "Optimizer started");
+                NOTED, role == Role.AGENT ? "Message received" : "Optimizer started", TASK_KEY);
     }
 
     @Override
     public void onStepStarted(int step) {
         this.step = step;
         add(EventKind.STEP, "Sending request " + step, "Step " + step + ": sending a request to the model.",
-                NOTED, "Request " + step);
+                NOTED, "Request " + step, "request " + step);
     }
 
     @Override
@@ -163,7 +169,7 @@ final class GuiListener implements AgentListener {
 
     @Override
     public void onResponseJson(String json) {
-        add(EventKind.RESPONSE, "Response body, " + size(json), json, DONE, "Response received");
+        add(EventKind.RESPONSE, "Response body, " + size(json), json, DONE, "Response received", "request " + step);
     }
 
     @Override
@@ -190,7 +196,7 @@ final class GuiListener implements AgentListener {
     @Override
     public void onToolCall(String toolUseId, String toolName, String inputJson) {
         add(EventKind.TOOL_CALL, toolName + "  " + inputJson,
-                "Tool: " + toolName + "\nId: " + toolUseId + "\n\nInput:\n" + inputJson, ASKED, toolName);
+                "Tool: " + toolName + "\nId: " + toolUseId + "\n\nInput:\n" + inputJson, ASKED, toolName, toolUseId);
     }
 
     @Override
@@ -198,7 +204,7 @@ final class GuiListener implements AgentListener {
         boolean wasDenied = denied.contains(toolUseId);
         add(EventKind.TOOL_RESULT, (isError ? "FAILED  " : "") + toolName + "  →  " + result,
                 "Tool: " + toolName + "\nId: " + toolUseId + "\nError: " + isError + "\n\nResult sent to the model:\n" + result,
-                wasDenied ? DENIED : isError ? FAILED : DONE, wasDenied ? toolName + " (denied)" : toolName);
+                wasDenied ? DENIED : isError ? FAILED : DONE, wasDenied ? toolName + " (denied)" : toolName, toolUseId);
     }
 
     @Override
@@ -206,7 +212,7 @@ final class GuiListener implements AgentListener {
         denied.add(toolUseId);
         add(EventKind.TOOL_DENIED, toolName + "  " + inputJson,
                 "You denied this tool call.\n\nTool: " + toolName + "\nId: " + toolUseId + "\n\nInput:\n" + inputJson,
-                DENIED, toolName + " denied");
+                DENIED, toolName + " denied", toolUseId);
     }
 
     @Override
@@ -241,7 +247,7 @@ final class GuiListener implements AgentListener {
                 ? (done ? "Answer" : "Agent: " + outcome)
                 : (done ? "Optimized" : "Optimizer: " + outcome);
         add(EventKind.FINISHED, finalText.isBlank() ? outcome : outcome + ":  " + finalText,
-                "Outcome: " + outcome + "\n\n" + shown, shown, outcome, done ? DONE : FAILED, label);
+                "Outcome: " + outcome + "\n\n" + shown, shown, outcome, done ? DONE : FAILED, label, TASK_KEY);
         later(() -> target.taskFinished(role, outcome, shown));
     }
 

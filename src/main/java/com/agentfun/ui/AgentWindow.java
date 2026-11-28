@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <ul>
  *   <li><b>User</b> ({@link UserPage}): your chats, the chat with only your messages and the
  *       optimized answers, and a thin list of finished steps.</li>
- *   <li><b>Agent</b> ({@link AgentPage}): the current chat with everything: settings, the
- *       "Show events" filter, every event as an expandable header, token totals.</li>
+ *   <li><b>Agent</b> ({@link AgentPage}): the current chat with everything: settings, what
+ *       shows where (Agent view / User view), every event as an expandable header, token totals.</li>
  * </ul>
  *
  * It reaches the agents only through {@link AgentControl} (to steer them) and

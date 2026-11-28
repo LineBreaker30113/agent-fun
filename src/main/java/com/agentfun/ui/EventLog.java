@@ -24,10 +24,13 @@ final class EventLog {
      * @param outcome        for answers: done, stopped, error, ...; otherwise empty
      * @param stepSymbol     how the Steps column marks it: ✓ done, ✗ failed, ⊘ denied, → asked, • noted
      * @param stepLabel      its short line in the Steps column, e.g. "get_current_time" or "Answer"
+     * @param pairKey        the same for an event that starts something and the one that finishes it
+     *                       (a tool call and its result share the tool-use id); empty for other events
      * @param conversationId set when stored
      */
     record Row(long id, LocalTime time, Role role, int step, EventKind kind, String summary, String detail,
-               String bubble, String outcome, String stepSymbol, String stepLabel, String conversationId) {
+               String bubble, String outcome, String stepSymbol, String stepLabel, String pairKey,
+               String conversationId) {
 
         /** The full content: the detail, or the summary when there is no more to it. */
         String content() {
@@ -58,7 +61,7 @@ final class EventLog {
     /** Stores an event as part of a conversation and returns the stored row. */
     Row add(Row row, String conversationId) {
         Row stored = new Row(nextId++, row.time(), row.role(), row.step(), row.kind(), row.summary(), row.detail(),
-                row.bubble(), row.outcome(), row.stepSymbol(), row.stepLabel(), conversationId);
+                row.bubble(), row.outcome(), row.stepSymbol(), row.stepLabel(), row.pairKey(), conversationId);
         rows.add(stored);
         return stored;
     }

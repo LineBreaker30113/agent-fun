@@ -112,15 +112,15 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 | `UserPage.java` | 49 | Lays out the User page: `ConversationList` left, `ChatView` in the middle, `StepList` right. | moving things around on the User page |
 | `ChatView.java` | 213 | The User page chat: your messages and optimized answers only (the agent's answer if there's no optimized one), the latest-step box while the agent works, and the message box (Enter sends, Shift+Enter new line). | changing how the chat looks or what it shows |
 | `ConversationList.java` | 149 | The chat list: newest first, three lines each (title; provider · model; messages · date), New / Rename / Delete. Its width is `WIDTH`. | changing the chat list |
-| `StepList.java` | 196 | The thin Steps column: the steps of every prompt in the chat, each group under a "Prompt" line (its tooltip shows the prompt). Step tooltips show details; a click opens an `EventWindow`. Its width is `WIDTH`. | changing how steps look (which kinds count is chosen on the Agent page) |
-| `AgentPage.java` | 287 | Lays out the Agent page: header with Stop, each agent's provider row, the two filter tabs ("Show events" for this chat, "Steps on the User page"; compact, two rows each), the `Timeline`, token totals. | adding a setting or a filter |
+| `StepList.java` | 318 | The thin Steps column: the steps of every prompt in the chat, each group under a "Prompt" line (its tooltip shows the prompt). A step in progress is a golden line until the event that finishes it (`EventKind.finishedBy`, matched by `Row.pairKey`) takes its place in neon green. Step tooltips show details; a click opens an `EventWindow`. Its width is `WIDTH`; the colors are in `Theme` (`GOLD`, `NEON_GREEN`). | changing how steps look (which kinds count is chosen on the Agent page) |
+| `AgentPage.java` | 321 | Lays out the Agent page: header with the Agent view / User view / Defaults buttons and Stop, each agent's provider row, the checkboxes of the view picked (which events show as headers in this chat, or which count as steps on the User page; two rows each), the `Timeline`, token totals. | adding a setting or a filter |
 | `Timeline.java` | 234 | The Agent page chat: bubbles for all three voices plus an expandable header for every event of a ticked kind (click toggles; Expand all / Collapse all). Turns from an earlier session show as bubbles only. | changing how events look in the chat |
 | `ProviderControls.java` | 113 | One agent's Provider / Model / Effort boxes; switching provider refills the model and effort lists. | adding a per-agent setting |
-| `GuiListener.java` | 261 | Turns each listener call into an event (header text, full content, and its step symbol and label) and into chat updates. Live it hands everything to the Swing thread; `replayAll` turns saved events into the same rows. | adding a listener method, or changing an event's summary or step label |
-| `EventLog.java` | 134 | Every event this session, filed by chat, plus what the Agent page chose: kinds shown as headers, kinds counted as steps, and the latest-step switch. Hiding a kind loses nothing. | changing filtering |
-| `EventKind.java` | 69 | One kind per listener method: label, color, and whether it shows as a header and counts as a step by default. | adding a listener method, or changing the defaults |
+| `GuiListener.java` | 267 | Turns each listener call into an event (header text, full content, and its step symbol and label) and into chat updates. Live it hands everything to the Swing thread; `replayAll` turns saved events into the same rows. | adding a listener method, or changing an event's summary or step label |
+| `EventLog.java` | 137 | Every event this session, filed by chat, plus what the Agent page chose: kinds shown as headers, kinds counted as steps, and the latest-step switch. Hiding a kind loses nothing. | changing filtering |
+| `EventKind.java` | 83 | One kind per listener method: label, color, whether it shows as a header and counts as a step by default, and which kind finishes it (`finishedBy`: a tool call is finished by its result). | adding a listener method, or changing the defaults |
 | `EventWindow.java` | 78 | A window of its own for one step: its full content, with Copy. You can keep several open. | changing that window |
-| `Theme.java` | 73 | FlatLaf's Dracula theme, the Dracula colors, and the helper that makes the dark HTML views. | changing colors or the theme |
+| `Theme.java` | 77 | FlatLaf's Dracula theme, the Dracula colors, and the helper that makes the dark HTML views. | changing colors or the theme |
 | `ConsoleUi.java` | 193 | The terminal front end (`/new`, `/list`, `/open N`, `/quit`), built on the same `api/`. | changing the console |
 
 ### `src/test/java` (no key, no cost)
@@ -129,7 +129,7 @@ While a task runs, conversations and providers can't change; `AgentControl` refu
 |---|---|---|
 | `FakeAnthropicServer.java` | 176 | A local stand-in for the API with canned replies (two tool calls, then an answer; a short rewrite for the Optimizer). Records every request with its path and headers. |
 | `FakeApiCheck.java` | 424 | 100 checks of the whole flow against the fake server: tools, Optimizer, approvals, Stop, every provider's request format, conversations saved and reloaded after a restart. Run it after every change. |
-| `GuiPreview.java` | 217 | The real window on the fake server. `--screenshot prefix` holds two chats, saves pictures of both pages (also while the agent works), checks a step's tooltip, opens its window, then restarts and checks that the old chat's steps come back; `--console` gives the terminal. |
+| `GuiPreview.java` | 249 | The real window on the fake server. `--screenshot prefix` holds two chats, saves pictures of both pages (also while the agent works, and the Agent page's User view), checks a step's tooltip, opens its window, then restarts and checks that the old chat's steps come back; `--console` gives the terminal. |
 
 ### Other files
 
@@ -176,7 +176,7 @@ Nothing is ever written inside the project folder (except `target/` by the build
 - **Change what the User page shows:** `ChatView.render` decides which messages appear. Which
   kinds count as steps is a setting on the Agent page (defaults in `EventKind`); a step's symbol
   and label come from `GuiListener`.
-- **Change colors:** `Theme` holds the Dracula palette; `EventKind` picks a color per kind.
+- **Change colors:** `Theme` holds the Dracula palette and the Steps backgrounds (`GOLD` in progress, `NEON_GREEN` finished); `EventKind` picks a color per kind.
 
 ## Known limits (ideas for planning)
 

@@ -6,18 +6,19 @@ import com.agentfun.api.ChatEntry;
 import com.agentfun.api.Role;
 import com.agentfun.api.ToolApprover;
 
-import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
+import javax.swing.ButtonGroup;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
-import javax.swing.JTabbedPane;
+import javax.swing.JToggleButton;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.border.EmptyBorder;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -34,8 +35,9 @@ import java.util.function.Predicate;
 
 /**
  * The Agent page: everything the User page leaves out, for the current chat only. Each agent's
- * provider, model and effort; the "Show events" filter; the chat with an expandable header for
- * every event of a ticked kind; and the token totals.
+ * provider, model and effort; what shows where (the Agent view and User view buttons in the
+ * header switch the checkboxes below between this page's chat and the User page's steps); the
+ * chat with an expandable header for every event of a ticked kind; and the token totals.
  */
 final class AgentPage {
 
@@ -51,9 +53,16 @@ final class AgentPage {
     private final JCheckBox followLatest = new JCheckBox("Follow latest", true);
     private final JLabel tokens = new JLabel(" ");
     private final JPanel panel = new JPanel(new BorderLayout(0, 6));
+    private final CardLayout views = new CardLayout();
+    private final JPanel filters = new JPanel(views);  // the Agent view's checkboxes, or the User view's
+    private final JToggleButton agentView = small(new JToggleButton("Agent view", true));
+    private final JToggleButton userView = small(new JToggleButton("User view"));
+    private final Runnable onStepsChanged;
 
-    /** Checkbox columns in the filter tabs: 19 kinds fit in two rows, which keeps the bar thin. */
+    /** Checkbox columns in the filters: 19 kinds fit in two rows, which keeps the bar thin. */
     private static final int KIND_COLUMNS = 10;
+    private static final String AGENT_VIEW = "agent";
+    private static final String USER_VIEW = "user";
 
     /** @param onStepsChanged called when the choice of what counts as a step on the User page changes */
     AgentPage(AgentControl control, EventLog log, Consumer<String> showError, BooleanSupplier running,
@@ -61,6 +70,7 @@ final class AgentPage {
         this.control = control;
         this.log = log;
         this.timeline = new Timeline(log);
+        this.onStepsChanged = onStepsChanged;
         for (Role role : Role.values()) {
             providers.put(role, new ProviderControls(control, role, showError, running));
         }
@@ -70,11 +80,8 @@ final class AgentPage {
         top.add(row(headerRow()));
         top.add(row(agentRow(approver)));
         top.add(row(optimizerRow()));
-        JTabbedPane filters = new JTabbedPane();
-        filters.addTab("Show events", showEventsPanel());
-        filters.addTab("Steps on the User page", stepsPanel(onStepsChanged));
-        filters.setToolTipTextAt(0, "Which events show as expandable headers in the chat below");
-        filters.setToolTipTextAt(1, "Which events count as steps in the User page's Steps column");
+        filters.add(showEventsPanel(), AGENT_VIEW);
+        filters.add(stepsPanel(), USER_VIEW);
         top.add(row(filters));
 
         tokens.setForeground(Theme.COMMENT);
@@ -122,8 +129,37 @@ final class AgentPage {
         JPanel row = new JPanel(new BorderLayout());
         row.setBorder(new EmptyBorder(0, 4, 6, 4));
         row.add(left, BorderLayout.WEST);
+        row.add(viewButtons(), BorderLayout.CENTER);
         row.add(stop, BorderLayout.EAST);
         return row;
+    }
+
+    /** What shows where: pick the view whose checkboxes show below, or put that view back to its defaults. */
+    private JComponent viewButtons() {
+        ButtonGroup group = new ButtonGroup();
+        group.add(agentView);
+        group.add(userView);
+        agentView.setToolTipText("Below: which events show as expandable headers in this page's chat");
+        userView.setToolTipText("Below: which events count as steps in the User page's Steps column");
+        agentView.addActionListener(e -> views.show(filters, AGENT_VIEW));
+        userView.addActionListener(e -> views.show(filters, USER_VIEW));
+        JButton defaults = button("Defaults", () -> {
+            if (agentView.isSelected()) {
+                showKinds(EventKind::shownByDefault);
+            } else {
+                stepDefaults();
+            }
+        });
+        defaults.setToolTipText("Puts the checkboxes of the view shown below back to their defaults");
+        JLabel label = small(new JLabel("Show options for"));
+        label.setForeground(Theme.COMMENT);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        buttons.add(label);
+        buttons.add(agentView);
+        buttons.add(userView);
+        buttons.add(defaults);
+        buttons.add(new JLabel("    "));
+        return buttons;
     }
 
     private JComponent agentRow(ToolApprover approver) {
@@ -151,9 +187,6 @@ final class AgentPage {
         });
         row.add(on);
         controls.addTo(row);
-        JLabel hint = new JLabel("  rewrites each final answer in fewer, clearer words");
-        hint.setForeground(Theme.COMMENT);
-        row.add(hint);
         return row;
     }
 
@@ -183,7 +216,6 @@ final class AgentPage {
         }
         extras.add(new JLabel("     "));
         extras.add(button("Show all", () -> showKinds(kind -> true)));
-        extras.add(button("Defaults", () -> showKinds(EventKind::shownByDefault)));
         extras.add(button("Expand all", timeline::expandAll));
         extras.add(button("Collapse all", timeline::collapseAll));
         small(followLatest);
@@ -198,7 +230,7 @@ final class AgentPage {
     }
 
     /** Which kinds of events the User page lists as steps, and the latest-step box under its chat. */
-    private JComponent stepsPanel(Runnable onStepsChanged) {
+    private JComponent stepsPanel() {
         JPanel kinds = new JPanel(new GridLayout(0, KIND_COLUMNS, 4, 0));
         for (EventKind kind : EventKind.values()) {
             JCheckBox box = small(new JCheckBox(kind.label(), log.isStepKind(kind)));
@@ -213,24 +245,12 @@ final class AgentPage {
         }
 
         JPanel extras = flow();
-        extras.add(button("Defaults", () -> {
-            EnumSet<EventKind> defaults = EnumSet.noneOf(EventKind.class);
-            for (EventKind kind : EventKind.values()) {
-                stepBoxes.get(kind).setSelected(kind.stepByDefault());
-                if (kind.stepByDefault()) {
-                    defaults.add(kind);
-                }
-            }
-            log.stepsOnly(defaults);
-            onStepsChanged.run();
-        }));
         JCheckBox lastStep = small(new JCheckBox("While the agent works, show the latest step's content under the User page chat",
                 log.isLastStepInChat()));
         lastStep.addActionListener(e -> {
             log.setLastStepInChat(lastStep.isSelected());
             onStepsChanged.run();
         });
-        extras.add(new JLabel("     "));
         extras.add(lastStep);
 
         JPanel box = new JPanel(new BorderLayout());
@@ -238,6 +258,18 @@ final class AgentPage {
         box.add(kinds, BorderLayout.CENTER);
         box.add(extras, BorderLayout.SOUTH);
         return box;
+    }
+
+    private void stepDefaults() {
+        EnumSet<EventKind> defaults = EnumSet.noneOf(EventKind.class);
+        for (EventKind kind : EventKind.values()) {
+            stepBoxes.get(kind).setSelected(kind.stepByDefault());
+            if (kind.stepByDefault()) {
+                defaults.add(kind);
+            }
+        }
+        log.stepsOnly(defaults);
+        onStepsChanged.run();
     }
 
     private void showKinds(Predicate<EventKind> shown) {
@@ -265,6 +297,8 @@ final class AgentPage {
         component.setFont(component.getFont().deriveFont(component.getFont().getSize2D() - 1f));
         if (component instanceof JCheckBox box) {
             box.setMargin(new Insets(0, 2, 0, 2));
+        } else if (component instanceof JToggleButton toggle) {
+            toggle.setMargin(new Insets(1, 8, 1, 8));
         }
         return component;
     }

@@ -66,4 +66,18 @@ enum EventKind {
     Color color() {
         return color;
     }
+
+    /**
+     * The kind of event that finishes what an event of this kind starts, or null: a task is
+     * finished by Finished, a request by its response, a tool call by its result. Until then the
+     * Steps column shows it as in progress.
+     */
+    EventKind finishedBy() {
+        return switch (this) {
+            case TASK -> FINISHED;
+            case STEP -> RESPONSE;
+            case TOOL_CALL -> TOOL_RESULT;
+            default -> null;
+        };
+    }
 }

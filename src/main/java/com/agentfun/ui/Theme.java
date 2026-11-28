@@ -25,6 +25,10 @@ final class Theme {
     static final Color RED = new Color(0xFF5555);
     static final Color YELLOW = new Color(0xF1FA8C);
 
+    /** Steps column backgrounds: a step in progress, and a finished one. */
+    static final Color GOLD = new Color(0xFFC933);
+    static final Color NEON_GREEN = new Color(0x50FA7B);
+
     private Theme() {
     }
 
