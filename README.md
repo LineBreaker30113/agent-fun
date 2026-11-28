@@ -5,6 +5,10 @@ Two agents with a Swing window, built on the official [Anthropic Java SDK](https
 - **Agent** does the task. It runs its own tool loop with three tools: `calculate`, `get_current_time` and `list_directory_files`, which can't leave the project folder.
 - **Conversation Optimizer** rewrites the agent's final answer in fewer, clearer words.
 
+![The Agent Fun window: provider and effort settings for both agents, a filterable event log with the selected event below it, and the agent's answer next to the optimized one](docs/screenshot.png)
+
+*One task as the window shows it (here against the built-in fake server): thinking, two tool calls and their results, the agent's long answer on the right, and the Conversation Optimizer's short version below it.*
+
 ## Providers
 
 Each agent can use its own provider; pick it in the window. All three accept the Anthropic message format, so the same agent code runs on each.
